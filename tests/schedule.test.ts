@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addMonths, buildSchedule, instalmentItems, isLoanLabel, rentItems, rentSource, VARIABLE_SUBS, carItems, goalItems, loanItems, recurringItems, savingsItems, scheduleTotal, taxItems, GROUP_ORDER, groupColor, groupLabel, scheduleGroup, type ScheduleGroup, type ScheduleItem } from '../src/lib/schedule';
+import { addMonths, buildSchedule, instalmentItems, isLoanLabel, rentItems, rentSource, VARIABLE_SUBS, carItems, goalItems, loanItems, recurringItems, savingsItems, scheduleTotal, taxEstimateItems, taxItems, GROUP_ORDER, groupColor, groupLabel, scheduleGroup, type ScheduleGroup, type ScheduleItem } from '../src/lib/schedule';
 import { CATEGORIES, getCategory } from '../src/lib/categories';
 import { isExpenseCategory } from '../src/lib/flow';
 import type { CategoryId } from '../src/lib/types';
@@ -14,7 +14,7 @@ test('addMonths: keeps the day, clamps to the end of short months', () => {
 	assert.equal(addMonths('2026-11-15', 3), '2027-02-15');
 });
 
-test('recurringItems: every occurrence inside the horizon, by cadence', () => {
+test('recurringItems: every occurrence inside the horizon, by cadence, on business days', () => {
 	const items = recurringItems(
 		[
 			{ key: 'NETFLIX', label: 'Netflix', amount: 13.49, cadence: 'mensuelle', nextDate: '2026-10-12', confidence: 'haute' },
@@ -24,15 +24,16 @@ test('recurringItems: every occurrence inside the horizon, by cadence', () => {
 		FROM,
 		TO90
 	);
-	assert.deepEqual(items.filter((i) => i.label === 'Netflix').map((i) => i.date), ['2026-10-12', '2026-11-12', '2026-12-12']);
+	assert.deepEqual(items.filter((i) => i.label === 'Netflix').map((i) => i.date), ['2026-10-12', '2026-11-12', '2026-12-14']);
 	assert.deepEqual(items.filter((i) => i.label === 'Eau').map((i) => i.date), ['2026-11-20']);
 	assert.ok(items.filter((i) => i.label === 'Impôt à la source').every((i) => i.kind === 'tax'));
 });
 
-test('loanItems: monthly instalments on the same day, the last one flagged', () => {
+test('loanItems: monthly instalments on the same business day, the last one flagged', () => {
 	const items = loanItems([{ accountId: 'pret', label: 'Prêt auto', payment: 210, lastPaymentDate: '2026-09-06', endMonth: '2026-12' }], FROM, '2027-06-30');
-	assert.deepEqual(items.map((i) => i.date), ['2026-10-06', '2026-11-06', '2026-12-06']);
+	assert.deepEqual(items.map((i) => i.date), ['2026-10-06', '2026-11-06', '2026-12-07']);
 	assert.match(items.at(-1)!.label, /^Dernière échéance/);
+	assert.equal(items.at(-1)!.final, true);
 	assert.ok(items.every((i) => i.sensitive && i.amount === 210));
 });
 
@@ -55,7 +56,23 @@ test('taxItems: only balances still to pay inside the horizon', () => {
 	assert.deepEqual(items.map((i) => [i.date, i.amount]), [['2026-11-25', 400]]);
 });
 
-test('carItems: dated milestones and the next insurance anniversary', () => {
+test('taxEstimateItems: four debits from September, one under the threshold, nothing once started or refunded', () => {
+	const four = taxEstimateItems([{ year: 2026, balance: 1589, instalments: 4 }], '2026-11-10', '2026-11-01', '2027-11-10');
+	assert.deepEqual(four.map((i) => [i.date, i.amount, i.detail]), [
+		['2027-09-25', 397.25, '1/4, vers le 25'],
+		['2027-10-25', 397.25, '2/4, vers le 25']
+	]);
+	assert.ok(four.every((i) => i.kind === 'tax' && i.estimate && i.href === '/impot'));
+	const all = taxEstimateItems([{ year: 2026, balance: 1589, instalments: 4 }], '2027-02-01', '2027-02-01', '2028-02-01');
+	assert.deepEqual(all.map((i) => i.date.slice(5, 7)), ['09', '10', '11', '12']);
+	assert.equal(all.at(-1)!.final, true);
+	const one = taxEstimateItems([{ year: 2026, balance: 250, instalments: 1 }], '2027-02-01', '2027-02-01', '2028-02-01');
+	assert.deepEqual(one.map((i) => [i.date, i.amount, i.detail]), [['2027-09-25', 250, 'vers le 25']]);
+	assert.deepEqual(taxEstimateItems([{ year: 2026, balance: 1589, instalments: 4 }], '2027-09-01', '2027-09-01', '2028-09-01'), [], 'régularisation lancée : l’avis fait foi');
+	assert.deepEqual(taxEstimateItems([{ year: 2026, balance: -300, instalments: 0 }, { year: 2025, balance: 0, instalments: 0 }], '2026-11-10', '2026-11-01', '2027-11-10'), []);
+});
+
+test('carItems: dated milestones only, no insurance anniversary', () => {
 	const items = carItems(
 		[
 			{
@@ -64,18 +81,13 @@ test('carItems: dated milestones and the next insurance anniversary', () => {
 				milestones: [
 					{ id: 'ct', label: 'Contrôle technique', date: '2026-12-01', detail: 'tous les 2 ans' },
 					{ id: 'garantie', label: 'Fin de garantie', date: null, detail: 'à renseigner' }
-				],
-				insuranceSince: '2024-11-10'
+				]
 			}
 		],
 		FROM,
 		TO90
 	);
-	assert.deepEqual(items.map((i) => [i.date, i.label.split(' · ')[0]]), [['2026-12-01', 'Contrôle technique'], ['2026-11-10', "Anniversaire de l'assurance"]]);
-});
-
-test('carItems: no anniversary before the first year', () => {
-	assert.equal(carItems([{ id: 'c1', name: 'Clio', milestones: [], insuranceSince: '2026-10-20' }], FROM, TO90).length, 0);
+	assert.deepEqual(items.map((i) => [i.date, i.label.split(' · ')[0]]), [['2026-12-01', 'Contrôle technique']]);
 });
 
 test('savingsItems: grouped per release date, retirement and unknown dates left out', () => {
@@ -158,6 +170,17 @@ test('buildSchedule: rent wins over the same detected debit; an instalment due j
 	assert.equal(oct.length, 1);
 	assert.equal(oct[0]!.date, '2026-10-06');
 	assert.match(oct[0]!.label, /Échéance · Crédit/);
+});
+
+test('buildSchedule: built from the month start, a twin due before today still moves onto the later detected debit', () => {
+	const loans = loanItems([{ accountId: 'L', label: 'Crédit', payment: 150, lastPaymentDate: '2026-09-05', day: 5, endMonth: null }], '2026-09-26', TO90);
+	const debit = recurringItems([{ key: 'CONSO', label: 'Credit Conso Mensuel', amount: 150, cadence: 'mensuelle', nextDate: '', confidence: 'haute', loan: true, lastDate: '2026-09-07', usualDay: 7 }], '2026-10-01', TO90);
+	const out = buildSchedule([loans, debit], '2026-10-01', TO90, '2026-10-06');
+	const oct = out.filter((i) => i.date.startsWith('2026-10'));
+	assert.deepEqual(oct.map((i) => [i.id, i.date]), [['loan:L:2026-10-05', '2026-10-07']]);
+	assert.ok(out.filter((i) => i.date >= '2026-10-06').some((i) => i.series === 'loan:L' && i.date.startsWith('2026-10')), 'still upcoming on the 6th');
+	const early = buildSchedule([loans, debit], '2026-10-01', TO90, '2026-10-02');
+	assert.deepEqual(early.filter((i) => i.date.startsWith('2026-10')).map((i) => [i.id, i.date]), [['loan:L:2026-10-05', '2026-10-05']], 'due after today: its own date');
 });
 
 test('recurringItems and rentItems: the budget category follows the deadline', () => {

@@ -204,7 +204,7 @@
 							<span class="meta-xs">Pour</span>
 							<div class="flex flex-wrap items-center gap-2">
 								<input type="text" class="input-surface w-40" value={forWhom} maxlength="60" placeholder="qui te rend sa part" aria-label="Pour qui (te rend sa part)" oninput={(e) => (edits = { ...edits, forWhom: (e.target as HTMLInputElement).value })} />
-								{#if forWhom.trim() && amount > 0}<span class="meta-xs" title="Dépense partagée : un virement de cette personne entre 40 % et 110 % de la dépense la solde, et va dans sa catégorie">son virement de {formatEUR(range.min)} à {formatEUR(range.max)} sera reconnu</span>{/if}
+								{#if forWhom.trim() && amount > 0}<span class="meta-xs" title="Dépense partagée — Son virement de 40 % à 110 % de la dépense la solde et va dans sa catégorie">son virement de {formatEUR(range.min)} à {formatEUR(range.max)} sera reconnu</span>{/if}
 							</div>
 						{/if}
 						<span class="meta-xs">{credit ? 'Reçu sur' : 'Payé avec'}</span>
@@ -213,7 +213,7 @@
 								<button type="button" class="chip cursor-pointer {payment === 'card' ? 'chip-accent' : 'chip-muted'}" aria-pressed={payment === 'card'} onclick={() => (edits = { ...edits, payment: 'card' })}>{credit ? 'Compte' : 'Carte'}</button>
 								{#if !credit && options.swile}<button type="button" class="chip cursor-pointer {payment === 'swile' ? 'chip-accent' : 'chip-muted'}" aria-pressed={payment === 'swile'} onclick={() => (edits = { ...edits, payment: 'swile' })}>Swile</button>{/if}
 								{#if !credit && options.culture}<button type="button" class="chip cursor-pointer {payment === 'culture' ? 'chip-accent' : 'chip-muted'}" aria-pressed={payment === 'culture'} onclick={() => (edits = { ...edits, payment: 'culture' })}>Chèques culture</button>{/if}
-								<button type="button" class="chip cursor-pointer {payment === 'cash' ? 'chip-accent' : 'chip-muted'}" aria-pressed={payment === 'cash'} onclick={() => (edits = { ...edits, payment: 'cash' })} title="Porte-monnaie séparé : tes retraits le remplissent, chaque dépense en liquide compte dans sa catégorie">{cashChipLabel()}</button>
+								<button type="button" class="chip cursor-pointer {payment === 'cash' ? 'chip-accent' : 'chip-muted'}" aria-pressed={payment === 'cash'} onclick={() => (edits = { ...edits, payment: 'cash' })} title="Porte-monnaie séparé — Tes retraits le remplissent ; chaque dépense en liquide compte dans sa catégorie">{cashChipLabel()}</button>
 							</div>
 							{#if payment === 'cash'}
 								<span class="meta-xs">{cashHint}</span>
@@ -231,7 +231,7 @@
 										<button type="button" class="chip cursor-pointer {instalments === t ? 'chip-accent' : 'chip-muted'}" aria-pressed={instalments === t} onclick={() => (edits = { ...edits, instalments: t })}>{t} fois</button>
 									{/each}
 								</div>
-								{#if plan}<span class="meta-xs" title="Les échéances suivantes comptent quand la banque les prélève ; elles sont dans l'échéancier">{instalmentText(plan, today())}</span>{/if}
+								{#if plan}<span class="meta-xs" title="Échéances suivantes dans l'échéancier — Comptées quand la banque les prélève">{instalmentText(plan, today())}</span>{/if}
 							</div>
 						{/if}
 						{#if accounts.length > 1 && payment !== 'cash'}

@@ -22,7 +22,7 @@ export interface ThemeMeta {
 }
 
 export const THEMES: ThemeMeta[] = [
-	{ id: 'porcelaine', label: 'Porcelaine', mode: 'light', bg: '#edeff3', accent: '#1e339b' },
+	{ id: 'porcelaine', label: 'Porcelaine', mode: 'light', bg: '#edeff3', accent: '#2743d6' },
 	{ id: 'porcelaine-nuit', label: 'Porcelaine nuit', mode: 'dark', bg: '#0f131b', accent: '#8da7f7' },
 	{ id: 'encre', label: 'Encre', mode: 'dark', bg: '#1c1c1c', accent: '#c9a86c' },
 	{ id: 'papier', label: 'Papier', mode: 'light', bg: '#f7f5f0', accent: '#8a6d3b' },

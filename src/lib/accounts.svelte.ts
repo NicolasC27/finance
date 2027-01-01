@@ -1,4 +1,5 @@
 import { detectAccountKind, type AccountKind, type ImportedAccount } from './csvCore';
+import { undoable } from './undo.svelte';
 
 export type { AccountKind, ImportedAccount } from './csvCore';
 export { detectAccountKind } from './csvCore';
@@ -84,6 +85,8 @@ function loadAccounts(): AccountInfo[] {
 /** Reactive registry state (badges, Patrimoine page, Dashboard card). */
 export const accountState = $state({ accounts: loadAccounts() });
 
+undoable(ACCOUNTS_KEY, () => (accountState.accounts = loadAccounts()));
+
 /** Saves the registry; when storage is unavailable it stays in memory for the session. */
 function persist(): void {
 	if (typeof localStorage === 'undefined') return;
@@ -166,6 +169,8 @@ export function accountLabel(id: string): string {
 	const m = /^cm-(?:\d{7})(\d{4})$/.exec(id);
 	if (m) return `Compte ••${m[1]}`;
 	if (id.startsWith('cm-')) return `Compte ${id.slice(3)}`;
+	const bank = /^([a-z]+)-[0-9A-Z]{7}([0-9A-Z]{4})$/.exec(id);
+	if (bank) return `${bank[1]![0]!.toUpperCase()}${bank[1]!.slice(1)} ••${bank[2]}`;
 	return id;
 }
 

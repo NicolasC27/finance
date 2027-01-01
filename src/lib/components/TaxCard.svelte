@@ -143,7 +143,7 @@
 							<th class="label-plain py-2 pr-3 text-right" title="Revenu fiscal de référence">RFR</th>
 						{/if}
 						{#if show('preleve')}
-							<th class="label-plain py-2 pr-3 text-right" title="Prélèvements d'impôt sur le revenu (DGFIP, hors taxe foncière et autres impôts locaux) vus sur vos relevés l'année suivant les revenus">Prélevé l'année suivante</th>
+							<th class="label-plain py-2 pr-3 text-right" title="Impôt sur le revenu prélevé par la DGFIP — Vu sur vos relevés, hors taxe foncière et impôts locaux">Prélevé l'année suivante</th>
 						{/if}
 						<th class="label-plain py-2"></th>
 					</tr>

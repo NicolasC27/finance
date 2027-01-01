@@ -1,5 +1,6 @@
 import type { CategoryId, Transaction } from './types';
-import { txKey, loadCatRuleStore, saveCatRuleStore, naturalCategory, getCategory, type CatRule } from './categories';
+import { txKey, loadCatRuleStore, saveCatRuleStore, naturalCategory, getCategory, forgetCatRuleCache, OVERRIDES_KEY, RULES_KEY, type CatRule } from './categories';
+import { undoable } from './undo.svelte';
 import { budgetState, setOverride } from './budget.svelte';
 import { merchantKey, merchantLabel, keyIncludesKeyword } from './merchant';
 import { getTransactions, getMerchantCategoryMap } from './store.svelte';
@@ -19,6 +20,15 @@ export const rulesState = $state({
 	/** Current prompt (one at a time, non intrusive). */
 	prompt: null as { keyword: string; label: string; categoryId: CategoryId } | null
 });
+
+undoable(RULES_KEY, () => {
+	forgetCatRuleCache();
+	const store = loadCatRuleStore();
+	rulesState.rules = store.rules;
+	rulesState.dismissed = store.dismissed;
+	touchOverrides();
+});
+undoable(OVERRIDES_KEY, () => (rulesState.prompt = null));
 
 function persist(): void {
 	saveCatRuleStore({ rules: rulesState.rules, dismissed: rulesState.dismissed });
@@ -48,6 +58,11 @@ const GENERIC_KEYWORDS: ReadonlySet<string> = new Set([
 	'REMISE CHEQUE', 'FRAIS BANCAIRES', 'COMMISSION BANCAIRE', 'WERO', 'LYDIA', 'STRIPE'
 ]);
 
+/** Does a keyword name no single merchant (PAYPAL, VIR, CB…)? */
+export function isGenericKeyword(keyword: string): boolean {
+	return GENERIC_KEYWORDS.has(keyword);
+}
+
 export interface RuleImpact {
 	keyword: string;
 	/** Operations the rule would touch (keyword included in their merchant key). */
@@ -66,7 +81,11 @@ export interface RuleImpact {
  */
 export function ruleImpact(tx: Transaction, txs: Transaction[] = getTransactions()): RuleImpact | null {
 	const keyword = extractKeyword(tx);
-	if (!keyword) return null;
+	return keyword ? keywordImpact(keyword, txs) : null;
+}
+
+/** Same as ruleImpact, for a keyword (a rule the AI proposes). */
+export function keywordImpact(keyword: string, txs: Transaction[] = getTransactions()): RuleImpact {
 	const merchantMap = getMerchantCategoryMap();
 	const cats = new Set<CategoryId>();
 	let count = 0;
@@ -158,14 +177,27 @@ export function restoreRule(keyword: string, previous?: CatRule, dismissed = fal
 	touchOverrides();
 }
 
-/** Adds (or replaces) a 'keyword → category' rule (AI analysis); returns the old one so restoreRule can undo. */
-export function addRule(keyword: string, categoryId: CategoryId): { keyword: string; previous?: CatRule } {
+/** Adds (or replaces) a 'keyword → category' rule, with an optional subcategory; returns the old one so restoreRule can undo. */
+export function addRule(keyword: string, categoryId: CategoryId, subId?: string): { keyword: string; previous?: CatRule } {
 	const previous = rulesState.rules.find((r) => r.keyword === keyword);
-	rulesState.rules = [...rulesState.rules.filter((r) => r.keyword !== keyword), { keyword, categoryId, createdAt: Date.now() }];
+	rulesState.rules = [...rulesState.rules.filter((r) => r.keyword !== keyword), { keyword, categoryId, createdAt: previous?.createdAt ?? Date.now(), ...(subId ? { subId } : {}) }];
 	rulesState.dismissed = rulesState.dismissed.filter((k) => k !== keyword);
 	persist();
 	touchOverrides();
 	return { keyword, ...(previous ? { previous } : {}) };
+}
+
+/** Refuses a keyword: never suggested or proposed as a rule again (undo: restoreKeyword). */
+export function dismissKeyword(keyword: string): void {
+	if (rulesState.dismissed.includes(keyword)) return;
+	rulesState.dismissed = [...rulesState.dismissed, keyword];
+	persist();
+}
+
+/** Undoes dismissKeyword. */
+export function restoreKeyword(keyword: string): void {
+	rulesState.dismissed = rulesState.dismissed.filter((k) => k !== keyword);
+	persist();
 }
 
 /** Deletes a rule (managed from the Transactions page). */

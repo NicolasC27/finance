@@ -4,7 +4,7 @@ import type { CategoryId, Transaction } from '../src/lib/types';
 import { monthTotals, monthCutoffDay, dailyCumulativeSpend } from '../src/lib/totals';
 import { monthFlows, buildEditorialSummary, buildMonthlyReport } from '../src/lib/report';
 import { budgetRemaining } from '../src/lib/insights';
-import { detectRecurring, forecastByCategory, forecastTotals } from '../src/lib/forecast';
+import { detectRecurring, forecastTotals } from '../src/lib/forecast';
 import { extractLoanRecord } from '../src/lib/loans';
 import { categorize } from '../src/lib/categories';
 
@@ -93,14 +93,6 @@ test('recurring: a subscription stopped in March is no longer active in October'
 	assert.equal(total.expected, 0, 'rien de prévu pour un prélèvement arrêté');
 	const [live] = detectRecurring([nf('2026-07-05'), nf('2026-08-05'), nf('2026-09-05')], {}, '2026-10-03');
 	assert.equal(live?.active, true);
-});
-
-test('forecast per category: the current (partial) month no longer drags the trend down', () => {
-	const rent = (d: string) => tx('PRLV SEPA FONCIA LOYER', d, -900, { bank_category: 'Logement / maison' });
-	const txs = [rent('2026-07-05'), rent('2026-08-05'), rent('2026-09-05'), tx('PAIEMENT CB 0110 BOULANGERIE', '2026-10-01', -3)];
-	const housing = forecastByCategory(txs, {}, undefined, '2026-10-03').find((c) => c.categoryId === 'logement');
-	assert.deepEqual(housing?.monthly, [900, 900, 900]);
-	assert.equal(housing?.expected, 900);
 });
 
 test('cumulative spending: a refund brings the curve back down', () => {

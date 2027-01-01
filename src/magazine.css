@@ -1,0 +1,312 @@
+/* ---- « Magazine » design (#229): the opposite of Instrument. Warm paper, DM Serif Display set
+   large for titles and the one hero figure of each page, Inter for the body, generous margins,
+   sections numbered like articles, no cards (a hairline above each block instead), a table of
+   contents in place of the sidebar and written captions under the charts (Caption.svelte).
+   Every rule hangs on `:root[data-design='magazine']` (0,2,0 and up) so the other looks are
+   untouched and the theme token blocks are beaten whatever the cascade order. ---- */
+
+:root[data-design='magazine'] {
+	color-scheme: light;
+	--bg: #fbf8f3;
+	--surface: #fbf8f3;
+	--surface-2: #f1ece3;
+	--hairline: rgba(43, 36, 28, 0.18);
+	--border-subtle: rgba(43, 36, 28, 0.1);
+	--text: #221c16;
+	--text-2: #6b625a;
+	--text-3: #9a9087;
+	--accent: #1f5f4a; /* bottle green: credits, active, links */
+	--gain: var(--accent);
+	--accent-2: #b4421d; /* brick: the one thing to do */
+	--debit: #4a423b;
+	--beige: #8a7f74;
+	--olive: #d9d2c5;
+	--accent-soft: rgba(31, 95, 74, 0.1);
+	--amber-soft: rgba(180, 66, 29, 0.1);
+	--shadow: none;
+	--shadow-soft: none;
+	--contents-w: 236px;
+}
+
+/* ---- Shell: the table of contents replaces the sidebar; the page is a centred column ---- */
+:root[data-design='magazine'] .sidebar {
+	display: none !important;
+}
+
+@media (min-width: 1024px) {
+	:root[data-design='magazine'] .app-main {
+		margin-left: var(--contents-w) !important;
+	}
+
+	:root[data-design='magazine'] .app-main > div {
+		max-width: 1100px;
+		margin-left: auto;
+		margin-right: auto;
+		padding: 44px 48px 64px;
+	}
+
+	:root[data-design='magazine'] .side-panel-docked {
+		top: 0;
+	}
+}
+
+:root[data-design='magazine'] .grain {
+	display: none;
+}
+
+/* ---- Type: large serif titles, the dateline as an italic kicker, the lede with a drop cap ---- */
+:root[data-design='magazine'] .page-title {
+	font-size: clamp(40px, 4.6vw, 64px);
+	line-height: 0.98;
+	letter-spacing: -0.025em;
+}
+
+:root[data-design='magazine'] .kicker {
+	font-size: 15px;
+	letter-spacing: 0;
+}
+
+:root[data-design='magazine'] .glance-hero .hero-line {
+	max-width: 58ch;
+	margin-top: 14px;
+	font-size: clamp(20px, 1.9vw, 25px);
+	line-height: 1.3;
+	text-wrap: pretty;
+}
+
+:root[data-design='magazine'] .hero-var {
+	font-style: italic;
+}
+
+/* ---- The one hero figure of a page: the first amount of the figures block, set in serif ---- */
+:root[data-design='magazine'] .hero-in-1 .grid > div:first-child .amount-md,
+:root[data-design='magazine'] .summary > span:first-child .amount-md,
+:root[data-design='magazine'] [aria-label='Mois type'] > div > div:first-child .amount-md {
+	font-family: 'DM Serif Display', Georgia, 'Times New Roman', serif;
+	font-size: clamp(44px, 4.2vw, 60px);
+	line-height: 1;
+	letter-spacing: -0.03em;
+	font-variant-numeric: normal;
+}
+
+:root[data-design='magazine'] [aria-label='Mois type'] > div > div:first-child .amount-md {
+	font-size: clamp(34px, 3.2vw, 46px);
+}
+
+:root[data-design='magazine'] [aria-label='Mois type'] > div > div:first-child p {
+	flex-wrap: wrap;
+}
+
+:root[data-design='magazine'] .hero-in-1 .grid > div:first-child .meta-xs:first-child,
+:root[data-design='magazine'] .summary > span:first-child > .meta-xs:first-child,
+:root[data-design='magazine'] [aria-label='Mois type'] > div > div:first-child > .meta-xs:first-child {
+	font-family: 'DM Serif Display', Georgia, 'Times New Roman', serif;
+	font-style: italic;
+	font-size: 14px;
+	text-transform: none;
+	letter-spacing: 0;
+}
+
+:root[data-design='magazine'] .amount-md {
+	font-family: 'DM Serif Display', Georgia, 'Times New Roman', serif;
+	font-size: 22px;
+	letter-spacing: -0.01em;
+	font-variant-numeric: normal;
+}
+
+:root[data-design='magazine'] .stat-amount {
+	font-size: clamp(22px, 2vw, 28px);
+}
+
+/* ---- Blocks: no cards. A hairline rule above, the content on the paper itself ---- */
+:root[data-design='magazine'] .card {
+	background-color: transparent;
+	border: 0;
+	border-top: 1px solid var(--text);
+	border-radius: 0;
+	box-shadow: none;
+}
+
+:root[data-design='magazine'] .card-lift:hover,
+:root[data-design='magazine'] .card-hover:hover {
+	background-color: transparent;
+	border-color: var(--text);
+	transform: none;
+	box-shadow: none;
+}
+
+/* Dialogs, side panels and menus keep a real surface */
+:root[data-design='magazine'] .side-panel-docked,
+:root[data-design='magazine'] .dialog-panel,
+:root[data-design='magazine'] .toast-global,
+:root[data-design='magazine'] .menu,
+:root[data-design='magazine'] .popover,
+:root[data-design='magazine'] [role='menu'],
+:root[data-design='magazine'] [role='dialog'] .card {
+	background-color: #fffdf9;
+	border: 1px solid var(--hairline);
+	box-shadow: 0 12px 40px rgba(43, 36, 28, 0.12);
+}
+
+/* ---- Sections numbered like the articles of an issue: « 01 — Fil du mois » in serif. The count
+   lives on the block root: a `@container` section (Budget) has style containment, which scopes
+   any counter incremented inside it, so a heading cannot count for itself. ---- */
+:root[data-design='magazine'] .app-main {
+	counter-reset: article;
+}
+
+:root[data-design='magazine'] .tile:has(.label-xs, .card-title) {
+	counter-increment: article;
+}
+
+:root[data-design='magazine'] .label-xs,
+:root[data-design='magazine'] .card-title {
+	font-family: 'DM Serif Display', Georgia, 'Times New Roman', serif;
+	font-size: 17px;
+	font-weight: 400;
+	letter-spacing: -0.01em;
+	text-transform: none;
+	color: var(--text);
+}
+
+:root[data-design='magazine'] .tile .label-xs::before,
+:root[data-design='magazine'] .tile .card-title::before {
+	content: counter(article, decimal-leading-zero) ' — ';
+	display: inline;
+	width: auto;
+	height: auto;
+	margin-right: 0;
+	border-radius: 0;
+	background: none;
+	vertical-align: baseline;
+	color: var(--text-3);
+	font-variant-numeric: tabular-nums;
+}
+
+:root[data-design='magazine'] .section-rule {
+	font-family: 'DM Serif Display', Georgia, 'Times New Roman', serif;
+	font-size: 15px;
+	font-style: italic;
+	text-transform: none;
+	letter-spacing: 0;
+	color: var(--text-2);
+	margin-top: 38px;
+}
+
+:root[data-design='magazine'] .section-rule::after {
+	border-top-color: var(--hairline);
+}
+
+:root[data-design='magazine'] .label-xs::before,
+:root[data-design='magazine'] .card-title::before {
+	content: none;
+}
+
+/* The Transactions counter line says the same as the caption: the caption wins */
+:root[data-design='magazine'] .tx-count {
+	display: none;
+}
+
+/* ---- Captions under the charts (Caption.svelte): hidden on the other designs ---- */
+.mag-caption {
+	display: none;
+}
+
+:root[data-design='magazine'] .mag-caption {
+	display: block;
+	max-width: 62ch;
+	margin: 10px 0 2px;
+	padding-top: 6px;
+	border-top: 1px solid var(--border-subtle);
+	font-size: 12.5px;
+	line-height: 1.45;
+	color: var(--text-2);
+	text-wrap: pretty;
+}
+
+:root[data-design='magazine'] .mag-caption.mag-lede {
+	max-width: 56ch;
+	margin: 20px 0 4px;
+	padding-top: 0;
+	border-top: 0;
+	font-size: 15px;
+	line-height: 1.5;
+	color: var(--text);
+}
+
+:root[data-design='magazine'] .mag-caption.mag-lede::first-letter {
+	float: left;
+	margin: 0.1em 0.12em 0 0;
+	font-family: 'DM Serif Display', Georgia, 'Times New Roman', serif;
+	font-size: 3.4em;
+	line-height: 0.8;
+}
+
+:root[data-design='magazine'] .mag-caption.mag-quote {
+	max-width: 40ch;
+	margin: 18px 0 6px;
+	padding: 0 0 0 14px;
+	border-top: 0;
+	border-left: 2px solid var(--text);
+	font-size: 20px;
+	line-height: 1.25;
+	font-style: italic;
+	color: var(--text);
+}
+
+/* ---- Prose set in two columns where there is text to read ---- */
+:root[data-design='magazine'] .mag-prose {
+	columns: 2;
+	column-gap: 32px;
+	column-rule: 1px solid var(--border-subtle);
+}
+
+/* ---- Chips and buttons: text with a hairline, no fill, square corners ---- */
+:root[data-design='magazine'] .chip,
+:root[data-design='magazine'] .btn,
+:root[data-design='magazine'] .input-surface,
+:root[data-design='magazine'] .seg-pill,
+:root[data-design='magazine'] .icon-btn {
+	border-radius: 0;
+}
+
+:root[data-design='magazine'] .chip-accent {
+	background-color: transparent;
+	color: var(--text);
+	border: 1px solid var(--text);
+}
+
+:root[data-design='magazine'] .chip-muted,
+:root[data-design='magazine'] .chip-outline {
+	background-color: transparent;
+	border: 1px solid var(--border-subtle);
+}
+
+:root[data-design='magazine'] .chip-amber {
+	background-color: transparent;
+	color: var(--accent-2);
+	border: 1px solid currentColor;
+}
+
+:root[data-design='magazine'] .btn-accent {
+	background-color: var(--text);
+	color: var(--bg);
+	border-color: var(--text);
+}
+
+/* ---- Rows: a little more air, hairline separators ---- */
+:root[data-design='magazine'] .rows > .row > td,
+:root[data-design='magazine'] .rows > .row > a {
+	border-color: var(--border-subtle);
+}
+
+:root[data-design='magazine'] .mark {
+	border-radius: 0;
+}
+
+/* Mobile: the tab bar stays, the page keeps the editorial padding */
+@media (max-width: 1023px) {
+	:root[data-design='magazine'] .page-title {
+		font-size: 36px;
+	}
+}

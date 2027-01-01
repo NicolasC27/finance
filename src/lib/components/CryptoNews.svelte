@@ -15,16 +15,20 @@
 	const items = $derived(rawItems.filter((n) => isSafeHttpUrl(n.url)));
 	let now = $state(Date.now());
 
-	onMount(() => {
+	$effect(() => {
+		const sym = symbol;
 		let cancelled = false;
-		void fetchCryptoNews(symbol).then((news) => {
+		rawItems = [];
+		void fetchCryptoNews(sym).then((news) => {
 			if (!cancelled) rawItems = news;
 		});
-		const tick = window.setInterval(() => (now = Date.now()), 60_000);
 		return () => {
 			cancelled = true;
-			window.clearInterval(tick);
 		};
+	});
+	onMount(() => {
+		const tick = window.setInterval(() => (now = Date.now()), 60_000);
+		return () => window.clearInterval(tick);
 	});
 </script>
 

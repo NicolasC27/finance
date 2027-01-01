@@ -8,8 +8,12 @@
 	import { deleteTransactions, restoreTransactions, getMerchantCategoryMap } from '$lib/store.svelte';
 	import { showToast } from '$lib/ui.svelte';
 	import { listLabel } from '$lib/merchantSearch';
+	import { isPrivateTx } from '$lib/txPrivate.svelte';
 	import MerchantMark from './MerchantMark.svelte';
+	import { periodKeyOf } from '$lib/period.svelte';
 	import InstalmentChip from './InstalmentChip.svelte';
+	import { anomalyOfTx, isAnomalySeen } from '$lib/anomaly.svelte';
+	import { deviationText } from '$lib/anomaly';
 
 	/**
 	 * Transaction row: category mark, cleaned label, editable category, date, signed amount. `compact`
@@ -35,7 +39,12 @@
 	const category = $derived(getCategory(categoryId));
 	// List label: short merchantLabel (SPEC v13 §A), raw label in the tooltip; computed entries (portage, cash wallet) keep their written label
 	const displayLabel = $derived(listLabel(tx));
+	/** Hidden on screen (#337): shop, logo and amount blurred. */
+	const hidden = $derived(isPrivateTx(tx));
 	const rawLabel = $derived(tx.remittance_information.join(' ').replace(/\s+/g, ' ').trim());
+	/** This operation is the unusual occurrence of a fixed charge (anomaly.ts). */
+	const anomaly = $derived(anomalyOfTx(tx));
+	const anomalyTitle = $derived(anomaly ? `Montant inhabituel : ${formatEUR(anomaly.amount)} au lieu de ~${formatEUR(anomaly.usual)} d'habitude (${deviationText(anomaly.deviation)})${isAnomalySeen(anomaly) ? ' · vu' : ''}` : '');
 
 	function onCategoryChange(event: Event) {
 		setOverrideAndPrompt(tx, (event.target as HTMLSelectElement).value as CategoryId);
@@ -49,17 +58,20 @@
 	}
 </script>
 
-<div class="row-hover fade-slide group flex items-center gap-2.5 rounded-lg px-2 {compact ? 'py-1' : 'py-1.5'}" class:quick-pending={tx.source === 'manual'}>
+<div class="row-line row-hover fade-slide group flex items-center gap-2.5 rounded-lg px-2" class:quick-pending={tx.source === 'manual'}>
 	<!-- Brand logo or category mark, the same on every operation list -->
-	<MerchantMark label={displayLabel} id={categoryId} size={22} month={tx.booking_date.slice(0, 7)} />
+	<span class:tx-private={hidden}><MerchantMark label={displayLabel} id={categoryId} size={22} month={periodKeyOf(tx.booking_date)} /></span>
 
 	<div class="min-w-0 flex-1">
-		<p class="truncate text-[13px] font-medium" title={rawLabel}>
-			{displayLabel}
+		<p class="truncate text-[13px] font-medium" title={hidden ? 'Opération masquée à l’écran' : anomaly ? `${rawLabel}\n${anomalyTitle}` : rawLabel}>
+			<span class:tx-private={hidden}>{displayLabel}</span>
 			{#if pending}
 				<span class="chip chip-amber ml-2">En cours</span>
 			{/if}
 			<InstalmentChip {tx} class="ml-2" />
+			{#if anomaly}
+				<span class="meta-xs tabular ml-2" style={isAnomalySeen(anomaly) ? '' : 'color: var(--amber);'} title={anomalyTitle}>{deviationText(anomaly.deviation)}</span>
+			{/if}
 			{#if tx.source === 'manual'}
 				<span class="chip chip-outline ml-2" title="Saisie rapide : remplacée par l'opération de la banque à l'import du relevé">à rapprocher</span>
 			{/if}
@@ -90,7 +102,7 @@
 	{/if}
 	<span class="h-2 w-2 shrink-0 rounded-full sm:hidden" style="background-color: {category.color};" title={category.label}></span>
 
-	<p class="tabular w-24 shrink-0 text-right text-[13px] font-medium {amount >= 0 ? 'text-accent' : 'text-debit'}">
+	<p class="tabular w-24 shrink-0 text-right text-[13px] font-medium {amount >= 0 ? 'text-gain' : 'text-debit'}" class:tx-private={hidden}>
 		{amount >= 0 ? '+' : '−'}{formatEUR(Math.abs(amount))}
 	</p>
 

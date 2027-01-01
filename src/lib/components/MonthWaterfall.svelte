@@ -4,7 +4,7 @@
 	import { budgetState } from '$lib/budget.svelte';
 	import { getMerchantCategoryMap } from '$lib/store.svelte';
 	import { getBudgetTransactions } from '$lib/transfers.svelte';
-	import { monthTotals } from '$lib/totals';
+	import { monthSpend, monthTotals } from '$lib/totals';
 	import { formatEUR, formatEURCompact, formatMonth } from '$lib/format';
 	import { barPath } from '$lib/chartGeometry';
 	import { growArray } from '$lib/motion.svelte';
@@ -12,7 +12,8 @@
 
 	/**
 	 * Month waterfall (Budget): income, then each expense category (largest first, the tail folded into
-	 * « Autres »), then what is left. Floating bars with dashed connectors, amounts on top, hover =
+	 * « Autres »), the refunds above a category's spending, then the month's balance (monthSpend: the
+	 * bars add up to the summary's « Total dépensé »). Floating bars with dashed connectors, amounts on top, hover =
 	 * share of income. Bars grow on first render and morph when the month changes.
 	 */
 	let { month, height = 220, showAmounts = true }: { month: string; height?: number; showAmounts?: boolean } = $props();
@@ -23,9 +24,12 @@
 
 	const steps = $derived.by(() => {
 		const mm = getMerchantCategoryMap();
-		const t = monthTotals(getBudgetTransactions(), month, (tx): CategoryId => categorize(tx, budgetState.overrides, undefined, mm));
-		const items = [...t.byCategory.entries()].map(([id, amount]) => ({ id, label: getCategory(id).label, amount, color: getCategory(id).color }));
-		return { income: t.income, list: waterfallSteps(t.income, items, Math.max(3, Math.min(8, Math.floor((width - PAD.left) / 70) - 2))) };
+		const catOf = (tx: Parameters<typeof categorize>[0]): CategoryId => categorize(tx, budgetState.overrides, undefined, mm);
+		const income = monthTotals(getBudgetTransactions(), month, catOf).income;
+		const spend = monthSpend(getBudgetTransactions(), month, catOf);
+		const items = [...spend.byCategory.entries()].map(([id, amount]) => ({ id, label: getCategory(id).label, amount, color: getCategory(id).color }));
+		const slots = Math.max(3, Math.min(8, Math.floor((width - PAD.left) / 70) - 2)) - (spend.refunded > 0 ? 1 : 0);
+		return { income, list: waterfallSteps(income, items, Math.max(2, slots)) };
 	});
 
 	const animated = growArray(() => steps.list.flatMap((s) => [s.from, s.to]));
@@ -60,7 +64,7 @@
 		return { bars, barW, slot, yOf, grid, zeroY: yOf(0) };
 	});
 
-	const colorOf = (kind: string, color: string | undefined, to: number) => (kind === 'income' ? 'var(--accent)' : kind === 'result' ? (to >= 0 ? 'var(--accent)' : 'var(--amber)') : (color ?? 'var(--debit)'));
+	const colorOf = (kind: string, color: string | undefined, to: number) => (kind === 'income' || kind === 'refund' ? 'var(--accent)' : kind === 'result' ? (to >= 0 ? 'var(--gain)' : 'var(--amber)') : (color ?? 'var(--debit)'));
 	const share = (amount: number) => (steps.income > 0 ? `${Math.round((Math.abs(amount) / steps.income) * 100)} % des revenus` : '');
 </script>
 
@@ -81,7 +85,7 @@
 					<path d={b.path} fill={colorOf(b.s.kind, b.s.color, b.s.to)} class="wf-bar pointer-events-none" style="opacity: {hover === null || hover === i ? 0.95 : 0.4};" />
 				{/if}
 				{#if showAmounts}
-					<text x={b.cx} y={b.top - 5} text-anchor="middle" font-size="10" fill="var(--text)" class="tabular pointer-events-none">{b.s.kind === 'expense' ? '−' : b.s.to < 0 ? '−' : ''}{formatEURCompact(Math.abs(b.s.kind === 'expense' ? b.s.amount : b.s.to))}</text>
+					<text x={b.cx} y={b.top - 5} text-anchor="middle" font-size="10" fill="var(--text)" class="tabular pointer-events-none">{b.s.kind === 'expense' ? '−' : b.s.kind === 'refund' ? '+' : b.s.to < 0 ? '−' : ''}{formatEURCompact(Math.abs(b.s.kind === 'expense' || b.s.kind === 'refund' ? b.s.amount : b.s.to))}</text>
 				{/if}
 				<text x={b.cx} y={height - 12} text-anchor="middle" font-size="10" fill={b.s.kind === 'expense' ? 'var(--text-secondary)' : 'var(--text)'} class="pointer-events-none">{b.s.label.length > 11 ? `${b.s.label.slice(0, 10)}…` : b.s.label}</text>
 			{/each}
@@ -90,9 +94,9 @@
 			{@const b = geo.bars[hover]!}
 			<div class="pointer-events-none absolute z-10 -translate-x-1/2 rounded-lg border px-3 py-2 text-xs" style="left: {Math.min(Math.max(b.cx, 90), width - 90)}px; top: {Math.max(0, b.top - 64)}px; border-color: var(--border); background-color: var(--surface);">
 				<p class="font-medium whitespace-nowrap">{b.s.label}</p>
-				<p class="tabular whitespace-nowrap" style="color: {colorOf(b.s.kind, b.s.color, b.s.to)};">{b.s.kind === 'expense' ? '−' : ''}{formatEUR(Math.abs(b.s.kind === 'result' ? b.s.to : b.s.amount))}</p>
+				<p class="tabular whitespace-nowrap" style="color: {colorOf(b.s.kind, b.s.color, b.s.to)};">{b.s.kind === 'expense' ? '−' : b.s.kind === 'refund' ? '+' : ''}{formatEUR(Math.abs(b.s.kind === 'result' ? b.s.to : b.s.amount))}</p>
 				{#if b.s.kind !== 'income' && share(b.s.kind === 'result' ? b.s.to : b.s.amount)}<p class="meta-xs whitespace-nowrap">{share(b.s.kind === 'result' ? b.s.to : b.s.amount)}</p>{/if}
-				{#if b.s.kind === 'expense'}<p class="meta-xs tabular whitespace-nowrap">reste {formatEUR(b.s.to)}</p>{/if}
+				{#if b.s.kind === 'expense' || b.s.kind === 'refund'}<p class="meta-xs tabular whitespace-nowrap">reste {formatEUR(b.s.to)}</p>{/if}
 			</div>
 		{/if}
 	{:else}

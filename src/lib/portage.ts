@@ -1,5 +1,11 @@
+import type { Adherent } from './biav';
+import type { PlanPayment, SalaryPerCost } from './savingsPlan';
 import type { CategoryId, Transaction } from './types';
 import type { PdfLine } from './pdfNatixis';
+import { creditDay, type SwileSync } from './swile';
+import type { SwileOrder } from './swileOrders';
+import type { WawashiSync } from './wawashi';
+import { todayIso } from './rangeCalendar';
 
 /**
  * Portage salarial (InfoPortage): pure module, testable with tsx.
@@ -75,6 +81,8 @@ export interface ExpenseLine {
 	montant: number; // incl. VAT, in €
 	devise?: { montant: number; code: string };
 	commentaire?: string;
+	/** Lucca receipt ids of the line (#282). */
+	recus?: string[];
 }
 
 export interface ExpenseReport {
@@ -84,6 +92,21 @@ export interface ExpenseReport {
 	etat?: string;
 	total: number;
 	lignes: ExpenseLine[];
+}
+
+export interface ClaimGauge {
+	declared: number;
+	toDeclare: number;
+	/** Part already declared, 0–1. */
+	share: number;
+}
+
+/** A month's expense claims so far (#376): declared in its notes, and the purchases still to declare; null when both are empty. */
+export function claimGauge(reports: readonly Pick<ExpenseReport, 'mois' | 'total'>[], purchases: readonly { date: string; amount: number }[], month: string): ClaimGauge | null {
+	const declared = Math.round(reports.reduce((s, r) => (r.mois === month ? s + r.total : s), 0) * 100) / 100;
+	const toDeclare = Math.round(purchases.reduce((s, p) => (p.date.slice(0, 7) === month ? s + p.amount : s), 0) * 100) / 100;
+	if (declared <= 0 && toDeclare <= 0) return null;
+	return { declared, toDeclare, share: declared / (declared + toDeclare) };
 }
 
 export interface VoucherCredit {
@@ -99,7 +122,10 @@ export interface VoucherSpend extends VoucherCredit {
 }
 
 export interface PortageData {
-	/** Last imported activity account: it holds every month of the year. */
+	/**
+	 * Activity account: the header of the newest one imported, and every month any of them gave (a
+	 * newer statement wins on the months it shares with an older one; the months of a past year stay).
+	 */
 	compte?: ActivityStatement;
 	paies: Payslip[];
 	notes: ExpenseReport[];
@@ -110,8 +136,28 @@ export interface PortageData {
 	swile?: VoucherSpend[];
 	/** Daily Swile cap (€), 25 by default. */
 	swilePlafond?: number;
+	/** Last read of the Swile account (#258): balances, and the day the imported operations start. */
+	swileSync?: SwileSync;
+	/** Orders of the Swile gift shop (#262), newest first, with their PDFs in the vault. */
+	swileOrders?: SwileOrder[];
+	/** Shop orders whose gift card was spent (#277): the wallet shows them apart, dimmed. */
+	cartesUtilisees?: string[];
+	/** Payments noted on the savings plans (#427), newest first. */
+	epargne?: PlanPayment[];
+	/** Fund picked on each savings plan (id in FUNDS), for its entry fee (#431). */
+	epargneFonds?: { pei?: string; pereco?: string };
+	/** Last day the employer confirmed for the payment window under way, AAAA-MM-JJ (#431). */
+	epargneLimite?: string;
+	/** Coordinates printed on the AXA payment form 42d (#480); never the social security number. */
+	adherent?: Adherent;
+	/** Last read of the Wawashi benefits account (#264): claims and refund transfers. */
+	wawashi?: WawashiSync;
+	/** Last Lucca read (#271): its claims stand in `notes` as `lucca:` reports while no PDF covers their month. */
+	luccaAt?: string;
 	/** Tax provision in the budget (absent = active, neutral rate of the last salary). */
 	impot?: TaxSetting;
+	/** Vault names of the documents fetched from the InfoPortage portal and already imported here (#244). */
+	fetched?: string[];
 }
 
 export interface TaxSetting {
@@ -181,7 +227,7 @@ export type PortageDocumentType = 'compte' | 'paie' | 'ndf';
 
 export function portageDocumentType(pages: PdfLine[][]): PortageDocumentType | null {
 	const text = pages.flat().map((l) => l.text).join('\n');
-	if (/^NDF #\d+/m.test(text)) return 'ndf';
+	if (/^NDF #\d+/m.test(text) || /^Note de frais #\d+ - /im.test(text)) return 'ndf';
 	if (/BULLETIN DE SALAIRE/i.test(text)) return 'paie';
 	if (/Compte d'activit[ée]/i.test(text) && /Facturation du mois/i.test(text)) return 'compte';
 	return null;
@@ -318,18 +364,22 @@ export function parsePayslip(pages: PdfLine[][]): Payslip | { error: string } {
 
 export function parseExpenseReport(pages: PdfLine[][]): ExpenseReport | { error: string } {
 	const lines = pages.flat();
-	const header = lines.map((l) => /^NDF #(\d+)\s*:\s*([A-Za-zéû]+)\s+(\d{4}),\s*déclarée le (\d{2}\/\d{2}\/\d{4})/.exec(l.text.trim())).find(Boolean);
+	const header =
+		lines.map((l) => /^NDF #(\d+)\s*:\s*([A-Za-zéû]+)\s+(\d{4}),\s*déclarée le (\d{2}\/\d{2}\/\d{4})/.exec(l.text.trim())).find(Boolean) ??
+		lines.map((l) => /^Note de frais #(\d+)\s*-\s*([A-Za-zéû]+)\s+(\d{4})\s*-\s*déclarée le (\d{2}\/\d{2}\/\d{4})/i.exec(l.text.trim())).find(Boolean);
 	const month = header ? monthFr(header[2]!, header[3]!) : undefined;
 	if (!header || !month) return { error: 'note de frais illisible (en-tête NDF absent)' };
 	const reportNo = header[1]!;
+	const portal = /^Note de frais/i.test(header[0]);
 	const status = lines.map((l) => /Etat\s*:\s*(\S+)/.exec(l.text)).find(Boolean)?.[1];
 	const comments = new Map<string, string>();
 	for (const l of lines) {
 		const m = /^\((\d+)\)\s+(.+)$/.exec(l.text.trim());
 		if (m) comments.set(m[1]!, m[2]!.trim());
 	}
+	const details = portal ? portalExpenseDetails(lines) : new Map<string, { commentaire?: string; type?: string }>();
 	const expenseLines: ExpenseLine[] = [];
-	for (const l of lines) {
+	for (const [k, l] of lines.entries()) {
 		const it = l.items.map((x) => x.str.trim());
 		if (!/^\d+$/.test(it[0] ?? '') || !/^\d{2}\/\d{2}\/\d{4}$/.test(it[1] ?? '')) continue;
 		const ref = /^\((\d+)\)$/.exec(it[it.length - 1] ?? '')?.[1];
@@ -338,20 +388,51 @@ export function parseExpenseReport(pages: PdfLine[][]): ExpenseReport | { error:
 		if (inclVat === null) continue;
 		const currencyIdx = it.findIndex((s, k) => /^[A-Z]{3}$/.test(s) && k > 3);
 		const currency = currencyIdx > 0 && it[currencyIdx] !== 'EUR' ? { montant: parseEuroAmount(it[currencyIdx - 1] ?? '') ?? 0, code: it[currencyIdx]! } : undefined;
+		const cap = portal ? lines[k + 1]?.items.map((x) => x.str.trim()) : undefined;
+		const detail = details.get(it[0]!);
+		const comment = portal ? detail?.commentaire : ref ? comments.get(ref) : undefined;
 		expenseLines.push({
 			id: `${reportNo}-${it[0]}`,
 			n: Number(it[0]),
 			date: dateFr(it[1]!)!,
-			nature: it[2] ?? '',
-			type: it[3] ?? '',
+			nature: portal && cap?.length === 1 && /^\d+\s?€$/.test(cap[0]!) ? `${it[2] ?? ''} ${cap[0]}` : (it[2] ?? ''),
+			type: portal ? (detail?.type ?? '') : (it[3] ?? ''),
 			montant: inclVat,
 			...(currency ? { devise: currency } : {}),
-			...(ref && comments.has(ref) ? { commentaire: comments.get(ref) } : {})
+			...(comment ? { commentaire: comment } : {})
 		});
 	}
-	const totalLine = lines.find((l) => /^Total\b/.test(l.text.trim()));
+	const totalLine = lines.find((l) => /^total\b/i.test(l.text.trim()));
 	const total = parseEuroAmount(totalLine?.items[totalLine.items.length - 1]?.str ?? '') ?? r2(expenseLines.reduce((s, l) => s + l.montant, 0));
 	return { numero: reportNo, mois: month, ...(dateFr(header[4]!) ? { declareeLe: dateFr(header[4]!) } : {}), ...(status ? { etat: status } : {}), total, lignes: expenseLines };
+}
+
+/**
+ * Expense report as the portal prints it (« Note de frais #N - Mois AAAA - déclarée le … »): one
+ * page per expense (« Dépense #n ») giving its comment (the line under « Commentaires ») and its
+ * type (« Type de frais : … », on two lines).
+ */
+function portalExpenseDetails(lines: readonly PdfLine[]): Map<string, { commentaire?: string; type?: string }> {
+	const out = new Map<string, { commentaire?: string; type?: string }>();
+	let current: string | null = null;
+	for (const [k, l] of lines.entries()) {
+		const text = l.text.trim();
+		const head = /^Dépense #(\d+)\b/.exec(text);
+		if (head) {
+			current = head[1]!;
+			out.set(current, {});
+			continue;
+		}
+		if (!current) continue;
+		const entry = out.get(current)!;
+		if (text === 'Commentaires') {
+			const next = lines[k + 1]?.text.trim() ?? '';
+			if (next && !/^Fournisseur\b/.test(next)) entry.commentaire = next;
+		}
+		const type = /^Type de frais\s*:\s*(.*)$/.exec(text);
+		if (type) entry.type = `${type[1]} ${lines[k + 1]?.text.trim() ?? ''}`.replace(/\s*-\s*$/, '').replace(/\s+/g, ' ').trim();
+	}
+	return out;
 }
 
 /* ---------- Matching with card purchases ---------- */
@@ -365,23 +446,27 @@ const labelOf = (tx: Transaction) => tx.remittance_information.join(' ');
 
 /**
  * Card purchase date read from the label ('PAIEMENT CB 1809' → 18/09), else the booking date
- * (a December purchase booked in January belongs to the previous year).
+ * (a December purchase booked in January belongs to the previous year; digits that are no day and
+ * month, such as card digits, fall back to the booking date).
  */
 export function purchaseDateFromLabel(tx: Transaction): string {
 	const m = /\bCB\s+(\d{2})(\d{2})\b/.exec(labelOf(tx));
 	if (!m || !tx.booking_date) return tx.booking_date;
+	const day = Number(m[1]);
+	const month = Number(m[2]);
+	if (day < 1 || day > 31 || month < 1 || month > 12) return tx.booking_date;
 	let year = Number(tx.booking_date.slice(0, 4));
 	if (Number(m[2]) > Number(tx.booking_date.slice(5, 7))) year--;
 	return `${year}-${m[2]}-${m[1]}`;
 }
 
 /** Original foreign-currency amount read from the label ('36,00 USD'). */
-function currencyFromLabel(tx: Transaction): { montant: number; code: string } | null {
+export function currencyFromLabel(tx: Transaction): { montant: number; code: string } | null {
 	const m = /(\d+[.,]\d{2})\s?(USD|GBP|CHF|CAD|JPY|SGD)\b/.exec(labelOf(tx));
 	return m ? { montant: Number(m[1]!.replace(',', '.')), code: m[2]! } : null;
 }
 
-const daysBetween = (a: string, b: string) => Math.abs(Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / 86_400_000;
+const absDays = (a: string, b: string) => Math.abs(Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / 86_400_000;
 const debit = (tx: Transaction) => (tx.credit_debit_indicator === 'DBIT' ? Number(tx.transaction_amount.amount) : 0);
 
 export type LineStatus = 'rapprochee' | 'probable' | 'indemnite' | 'aucune' | 'introuvable';
@@ -418,13 +503,13 @@ export function matchExpenseReport(report: ExpenseReport, txs: Transaction[], ch
 			if (out.has(l.id)) continue;
 			const ok = purchases.filter((t) => {
 				if (taken.has(txKey(t))) return false;
-				const dayGap = daysBetween(purchaseDateFromLabel(t), l.date);
+				const dayGap = absDays(purchaseDateFromLabel(t), l.date);
 				const foreign = currencyFromLabel(t);
 				if (pass === 'rapprochee')
 					return dayGap <= 1 && (Math.abs(debit(t) - l.montant) < 0.01 || (!!l.devise && !!foreign && foreign.code === l.devise.code && Math.abs(foreign.montant - l.devise.montant) < 0.01));
 				return dayGap <= 3 && Math.abs(debit(t) - l.montant) <= l.montant * 0.06;
 			});
-			ok.sort((a, b) => daysBetween(purchaseDateFromLabel(a), l.date) - daysBetween(purchaseDateFromLabel(b), l.date) || Math.abs(debit(a) - l.montant) - Math.abs(debit(b) - l.montant));
+			ok.sort((a, b) => absDays(purchaseDateFromLabel(a), l.date) - absDays(purchaseDateFromLabel(b), l.date) || Math.abs(debit(a) - l.montant) - Math.abs(debit(b) - l.montant));
 			if (ok[0]) {
 				taken.add(txKey(ok[0]));
 				out.set(l.id, { ligne: l, etat: pass, tx: ok[0], candidats: [] });
@@ -435,7 +520,7 @@ export function matchExpenseReport(report: ExpenseReport, txs: Transaction[], ch
 		const r = out.get(l.id) ?? { ligne: l, etat: 'introuvable' as const, candidats: [] };
 		if (r.etat === 'introuvable' || r.etat === 'probable') {
 			r.candidats = purchases
-				.filter((t) => !taken.has(txKey(t)) && daysBetween(purchaseDateFromLabel(t), l.date) <= 15)
+				.filter((t) => !taken.has(txKey(t)) && absDays(purchaseDateFromLabel(t), l.date) <= 15)
 				.sort((a, b) => Math.abs(debit(a) - l.montant) - Math.abs(debit(b) - l.montant))
 				.slice(0, 8);
 		}
@@ -443,9 +528,32 @@ export function matchExpenseReport(report: ExpenseReport, txs: Transaction[], ch
 	});
 }
 
-/** All reports, a purchase being used only once. */
+/** Why a line is only « à confirmer »: what differs between the expense and the card purchase kept. */
+export interface MatchDoubt {
+	/** Card debit − expense amount, in €. */
+	gap: number;
+	/** Gap over the expense amount, in %. */
+	pct: number;
+	/** Purchase day − expense day (label date), in days. */
+	days: number;
+	/** The expense is in a foreign currency the bank label does not show: the gap is the exchange. */
+	exchange: boolean;
+	/** Other purchases that fit as well (date ±3 d, amount within 6 %). */
+	others: number;
+}
+
+export function matchDoubt(r: MatchedLine): MatchDoubt | null {
+	if (r.etat !== 'probable' || !r.tx) return null;
+	const l = r.ligne;
+	const gap = Math.round((debit(r.tx) - l.montant) * 100) / 100;
+	const days = Math.round((Date.parse(`${purchaseDateFromLabel(r.tx)}T00:00:00Z`) - Date.parse(`${l.date}T00:00:00Z`)) / 86_400_000);
+	const others = r.candidats.filter((t) => absDays(purchaseDateFromLabel(t), l.date) <= 3 && Math.abs(debit(t) - l.montant) <= l.montant * 0.06).length;
+	return { gap, pct: l.montant ? Math.round((gap / l.montant) * 1000) / 10 : 0, days, exchange: !!l.devise && !currencyFromLabel(r.tx), others };
+}
+
+/** All reports, a purchase being used only once; a purchase chosen by hand anywhere is never matched automatically elsewhere. */
 export function matchAllReports(data: PortageData, txs: Transaction[], txKey: (tx: Transaction) => string): Map<string, MatchedLine[]> {
-	const taken = new Set<string>();
+	const taken = new Set<string>(Object.values(data.choix).filter((c) => c !== 'indemnite' && c !== 'aucune'));
 	const out = new Map<string, MatchedLine[]>();
 	for (const report of [...data.notes].sort((a, b) => a.mois.localeCompare(b.mois))) out.set(report.numero, matchExpenseReport(report, txs, data.choix, txKey, taken));
 	return out;
@@ -456,17 +564,43 @@ export const isMatchedAdvance = (r: MatchedLine) => r.etat === 'rapprochee' && !
 
 /* ---------- Salary received ---------- */
 
-/** Salary transfer of a month: INFOPORTAGE credit of the net paid amount, within 40 days. */
-export function salaryTransfer(payslip: Payslip, txs: Transaction[]): Transaction | undefined {
-	const refDate = payslip.datePaiement ?? endOfMonth(payslip.mois);
-	return txs.find(
-		(t) =>
-			t.source !== 'portage' &&
-			t.credit_debit_indicator === 'CRDT' &&
-			/INFOPORTAGE|INFO PORTAGE/i.test(labelOf(t)) &&
-			Math.abs(Number(t.transaction_amount.amount) - payslip.netPaye) < 0.01 &&
-			daysBetween(t.booking_date || refDate, refDate) <= 40
-	);
+/** Label of a transfer from the umbrella company. */
+export const SALARY_LABEL = /INFOPORTAGE|INFO PORTAGE/i;
+
+const transferMemo = new WeakMap<readonly Transaction[], WeakMap<readonly Payslip[], Map<string, Transaction>>>();
+
+/**
+ * Salary transfer of each payslip: an umbrella-company credit of the net paid amount within 40
+ * days of the payment date, each credit given to one payslip only, the closest pairs first.
+ */
+export function salaryTransfers(paies: readonly Payslip[], txs: readonly Transaction[]): Map<string, Transaction> {
+	const cached = transferMemo.get(txs)?.get(paies);
+	if (cached) return cached;
+	const credits = txs.filter((t) => t.source !== 'portage' && t.credit_debit_indicator === 'CRDT' && t.booking_date && SALARY_LABEL.test(labelOf(t)));
+	const pairs: { mois: string; tx: Transaction; gap: number }[] = [];
+	for (const p of paies) {
+		const ref = p.datePaiement ?? endOfMonth(p.mois);
+		for (const t of credits) {
+			const gap = absDays(t.booking_date, ref);
+			if (Math.abs(Number(t.transaction_amount.amount) - p.netPaye) < 0.01 && gap <= 40) pairs.push({ mois: p.mois, tx: t, gap });
+		}
+	}
+	pairs.sort((a, b) => a.gap - b.gap);
+	const out = new Map<string, Transaction>();
+	const used = new Set<Transaction>();
+	for (const { mois, tx } of pairs) {
+		if (out.has(mois) || used.has(tx)) continue;
+		out.set(mois, tx);
+		used.add(tx);
+	}
+	if (!transferMemo.has(txs)) transferMemo.set(txs, new WeakMap());
+	transferMemo.get(txs)!.set(paies, out);
+	return out;
+}
+
+/** Salary transfer of one payslip, given the other payslips that may claim the same credit. */
+export function salaryTransfer(payslip: Payslip, txs: readonly Transaction[], paies: readonly Payslip[] = [payslip]): Transaction | undefined {
+	return salaryTransfers(paies.includes(payslip) ? paies : [...paies, payslip], txs).get(payslip.mois);
 }
 
 /* ---------- Budget entries ---------- */
@@ -524,16 +658,17 @@ export function portageEntries(data: PortageData, txs: Transaction[], txKey: (tx
 		if (tr && tr.nombre > 0) {
 			const value = r2(tr.partSalariale + tr.partPatronale);
 			const date = endOfMonth(p.mois);
-			out.push(entry(date, value, `Titres-restaurant Swile · ${monthName(p.mois)}`, 'revenus', `${tr.nombre} tickets de ${r2(value / tr.nombre)} € (moitié retenue sur ton salaire, moitié payée par l'employeur)`));
+			const credited = creditDay(data.swileSync?.credits, date, value);
+			out.push(entry(credited ?? date, value, `Titres-restaurant Swile · ${monthName(p.mois)}`, 'revenus', `${tr.nombre} tickets de ${r2(value / tr.nombre)} € (moitié retenue sur ton salaire, moitié payée sur ton chiffre d'affaires sans charges ni impôt)${credited ? ', crédités sur ta carte Swile ce jour-là' : ''}`));
 			const detailed = r2((data.swile ?? []).filter((s) => s.date.startsWith(p.mois)).reduce((s, x) => s + x.montant, 0));
-			const lump = swileLump(value, detailed);
+			const lump = data.swileSync && endOfMonth(p.mois) >= data.swileSync.from ? 0 : swileLump(value, detailed);
 			if (lump > 0) out.push(entry(date, -lump, `Repas en titres-restaurant (Swile) · ${monthName(p.mois)}`, 'alimentation', detailed > 0 ? `Le reste du mois : ${eur(detailed)} de repas sont saisis un par un` : 'Compté comme dépensé dans le mois : l’historique Swile n’est pas importable'));
 		}
 	}
 	for (const s of data.swile ?? []) out.push(voucherSpendEntry(s, 'swile', voucherSpendRank(data.swile ?? [], s)));
 	for (const pr of portageTaxProvisions(data, years)) {
 		const payslip = data.paies.find((p) => p.mois === pr.mois)!;
-		const date = salaryTransfer(payslip, txs)?.booking_date ?? payslip.datePaiement ?? endOfMonth(pr.mois);
+		const date = salaryTransfer(payslip, txs, data.paies)?.booking_date ?? payslip.datePaiement ?? endOfMonth(pr.mois);
 		const adjustmentMonth = `septembre ${Number(pr.mois.slice(0, 4)) + 1}`;
 		if (pr.montant < 0) out.push(entry(date, -pr.montant, `Reprise de provision impôt · ${monthName(pr.mois)}`, 'impots', `Prélevé à ${pct(pr.tauxPreleve)}, plus que les ≈ ${pct(pr.tauxVise)} de l'année : ce surplus paie l'impôt mis de côté les mois d'avant, ${eur(-pr.montant)} rendus au budget.`));
 		else out.push(entry(date, -pr.montant, `Provision impôt · ${monthName(pr.mois)}`, 'impots', `Prélevé à ${pct(pr.tauxPreleve)} au lieu de ≈ ${pct(pr.tauxVise)} sur ${eur(pr.base)} imposables : mis de côté pour la régularisation de ${adjustmentMonth}. Quand elle sera prélevée, exclus-la du budget pour ne pas la compter deux fois.`));
@@ -548,13 +683,143 @@ export function portageEntries(data: PortageData, txs: Transaction[], txKey: (tx
 			out.push(entry(r.tx!.booking_date, r.ligne.montant, `Note de frais ${monthName(report.mois)} : ${r.ligne.nature}${r.ligne.commentaire ? ` (${r.ligne.commentaire})` : ''}`, categoryOf(r.tx!), 'Achat avancé pour le portage, remboursé avec le salaire du mois suivant'));
 		}
 		const payslip = data.paies.find((p) => p.mois === shiftPortageMonth(report.mois, 1));
-		const transfer = payslip ? salaryTransfer(payslip, txs) : undefined;
+		const transfer = payslip ? salaryTransfer(payslip, txs, data.paies) : undefined;
 		const advanced = r2(matched.reduce((s, r) => s + r.ligne.montant, 0));
 		if (transfer && advanced > 0) {
 			out.push(entry(transfer.booking_date, -advanced, `Frais avancés remboursés dans le salaire (note de frais ${monthName(report.mois)})`, 'revenus', 'Part du virement qui rembourse tes achats pro : retirée des revenus'));
 		}
 	}
 	return out;
+}
+
+/* ---------- Reserve and net salary ---------- */
+
+/** Lines always deducted from the revenue, whatever the month: their sign tells the statement's convention. */
+const ALWAYS_DEDUCTED = ['fraisGestion', 'chargesPatronales', 'chargesSalariales', 'chargesActivite', 'cheques'] as const;
+
+/**
+ * The statement prints its deductions with a minus sign (the parser keeps it): -1 then, +1 for a
+ * statement written the other way round. Told by the first always-deducted line it gives (the
+ * management fee first), never by the reserve, which goes either way; -1 when none is given.
+ */
+export function deductionSign(m: ActivityMonth): -1 | 1 {
+	const told = ALWAYS_DEDUCTED.map((k) => m[k]).find((v) => v !== undefined && v !== 0);
+	return (told ?? -1) > 0 ? 1 : -1;
+}
+
+/**
+ * What a month set aside for you on the activity account (> 0), or gave back (< 0): the reserve
+ * and the provision. Line 40 of the statement holds their sum; without it, lines 14 and 15.
+ */
+export function monthSetAside(m: ActivityMonth): { reserve: number; provision: number; total: number } {
+	const sign = deductionSign(m);
+	const reserve = r2(sign * (m.reserve ?? 0));
+	const provision = r2(sign * (m.provision ?? 0));
+	return { reserve, provision, total: m.reserveDisponible !== undefined ? r2(m.reserveDisponible) : r2(reserve + provision) };
+}
+
+/** Reserve available on the activity account: every month any statement gave, since the start. */
+export function reserveTotal(statement: ActivityStatement | undefined): { total: number; reserve: number; provision: number; asOf: string | null } {
+	const months = statement?.mois ?? [];
+	const parts = months.map(monthSetAside);
+	const sum = (k: 'total' | 'reserve' | 'provision') => r2(parts.reduce((s, p) => s + p[k], 0));
+	const last = months.filter((m) => m.reserveDisponible !== undefined || m.reserve !== undefined).at(-1)?.mois;
+	return { total: sum('total'), reserve: sum('reserve'), provision: sum('provision'), asOf: last ? endOfMonth(last) : null };
+}
+
+/** Net salary of a month without the expenses it pays back (the transfer is bigger in a month with a refund). */
+export function netSalary(a: ActivityMonth | undefined, p: Payslip | undefined): number | undefined {
+	const paid = p?.netPaye ?? a?.netApresImpot;
+	if (paid === undefined) return undefined;
+	return r2(paid - Math.abs(p ? p.rembFrais : (a?.rembFrais ?? 0)));
+}
+
+/** What 1 € of culture voucher really costs in salary (#265). */
+export interface VoucherCostRatio {
+	/** Month of the payslip it comes from. */
+	month: string;
+	/** Net before income tax per € of employer cost: (gross − employee charges) / (gross + employer charges). */
+	beforeTax: number;
+	/** The same once the month's withholding rate is taken. */
+	afterTax: number;
+	/** Withholding rate of that month (%), 0 when unknown. */
+	taxRate: number;
+}
+
+/**
+ * Culture vouchers are paid from the turnover without social charges: 1 € of voucher would have
+ * been `beforeTax` € of net salary. Taken from the newest month with a payslip and the activity
+ * account's charges; both charge lines include the meal-voucher parts, taken out here. Null when
+ * no month has them.
+ */
+export function voucherCostRatio(data: PortageData): VoucherCostRatio | null {
+	const payslips = new Map(data.paies.map((p) => [p.mois, p]));
+	const months = [...(data.compte?.mois ?? [])].sort((a, b) => b.mois.localeCompare(a.mois));
+	for (const m of months) {
+		const p = payslips.get(m.mois);
+		const gross = Math.abs(p?.brut ?? m.brut ?? 0);
+		if (!p || !(gross > 0) || m.chargesSalariales === undefined || m.chargesPatronales === undefined) continue;
+		const employee = Math.abs(m.chargesSalariales) - (p.titresRestaurant?.partSalariale ?? 0);
+		const employer = Math.abs(m.chargesPatronales) - (p.titresRestaurant?.partPatronale ?? 0);
+		if (employee < 0 || employer < 0 || employee >= gross) continue;
+		const beforeTax = (gross - employee) / (gross + employer);
+		const taxRate = p.pas && p.pas.taux >= 0 ? p.pas.taux : 0;
+		return { month: m.mois, beforeTax: Math.round(beforeTax * 10000) / 10000, afterTax: Math.round(beforeTax * (1 - taxRate / 100) * 10000) / 10000, taxRate };
+	}
+	return null;
+}
+
+export interface ReserveAsSalary {
+	/** Reserve available on the activity account (€ of employer cost). */
+	cost: number;
+	/** About how much net taxable income it makes once paid as salary. */
+	taxable: number;
+	/** Day the reserve is known for, and month of the payslip the conversion comes from. */
+	asOf: string | null;
+	month: string;
+}
+
+/**
+ * The reserve of the activity account paid out as salary: the net taxable income it would make,
+ * at the charges of the newest month with a payslip (net taxable per € of gross plus employer
+ * charges). Null without a reserve or without such a month.
+ */
+export function reserveAsSalary(data: PortageData): ReserveAsSalary | null {
+	const reserve = reserveTotal(data.compte);
+	if (!(reserve.total > 0)) return null;
+	const payslips = new Map(data.paies.map((p) => [p.mois, p]));
+	const months = [...(data.compte?.mois ?? [])].sort((a, b) => b.mois.localeCompare(a.mois));
+	for (const m of months) {
+		const p = payslips.get(m.mois);
+		const gross = Math.abs(p?.brut ?? m.brut ?? 0);
+		const taxable = p ? taxableBase(p) : 0;
+		if (!p || !(gross > 0) || !(taxable > 0) || m.chargesPatronales === undefined) continue;
+		const ratio = taxable / (gross + Math.abs(m.chargesPatronales));
+		if (!(ratio > 0 && ratio < 1)) continue;
+		return { cost: r2(reserve.total), taxable: Math.round(reserve.total * ratio), asOf: reserve.asOf, month: m.mois };
+	}
+	return null;
+}
+
+/**
+ * What 1 € of salary cost (gross plus employer charges) gives, from the newest month with a
+ * payslip and its employer charges: net before income tax and net taxable, with the withholding
+ * rate of that payslip. Null without one.
+ */
+export function salaryPerCost(data: PortageData): SalaryPerCost | null {
+	const payslips = new Map(data.paies.map((p) => [p.mois, p]));
+	const months = [...(data.compte?.mois ?? [])].sort((a, b) => b.mois.localeCompare(a.mois));
+	for (const m of months) {
+		const p = payslips.get(m.mois);
+		const gross = Math.abs(p?.brut ?? m.brut ?? 0);
+		const taxable = p ? taxableBase(p) : 0;
+		if (!p || !(gross > 0) || !(taxable > 0) || m.chargesSalariales === undefined || m.chargesPatronales === undefined) continue;
+		const cost = gross + Math.abs(m.chargesPatronales);
+		const net = gross - Math.abs(m.chargesSalariales);
+		if (!(net > 0 && net < cost && taxable < cost)) continue;
+		return { month: m.mois, netBeforeTax: Math.round((net / cost) * 10000) / 10000, taxable: Math.round((taxable / cost) * 10000) / 10000, pasRate: p.pas?.taux ?? 0, cost: Math.round(cost * 100) / 100 };
+	}
+	return null;
 }
 
 /*
@@ -573,7 +838,7 @@ export interface PendingMoney {
 }
 
 export function pendingMoney(data: PortageData, txs: Transaction[]): PendingMoney {
-	const reserve = data.compte?.mois.reduce((s, m) => s + (m.reserveDisponible ?? 0), 0);
+	const reserve = reserveTotal(data.compte).total;
 	return {
 		...(data.compte?.attenteClient !== undefined ? { client: data.compte.attenteClient } : {}),
 		...(data.compte?.delaiPaiement ? { delaiClient: data.compte.delaiPaiement } : {}),
@@ -581,7 +846,7 @@ export function pendingMoney(data: PortageData, txs: Transaction[]): PendingMone
 		frais: data.notes
 			.filter((n) => !data.paies.some((p) => p.mois === shiftPortageMonth(n.mois, 1)))
 			.map((n) => ({ numero: n.numero, mois: n.mois, montant: n.total, salaire: shiftPortageMonth(n.mois, 1) })),
-		salaires: data.paies.filter((p) => !salaryTransfer(p, txs)).map((p) => ({ mois: p.mois, montant: p.netPaye, ...(p.datePaiement ? { datePaiement: p.datePaiement } : {}) }))
+		salaires: data.paies.filter((p) => !salaryTransfer(p, txs, data.paies)).map((p) => ({ mois: p.mois, montant: p.netPaye, ...(p.datePaiement ? { datePaiement: p.datePaiement } : {}) }))
 	};
 }
 
@@ -621,8 +886,14 @@ export interface PortageYearTax {
 	rateToAvoid: number | null;
 	/** Average rate the portage salaries of the year should carry for their share of the tax (what is withheld elsewhere taken off). */
 	portageRate: number | null;
-	/** Taxable income counted, by source; `projected` = portage months still to come, until December. */
-	income: { before: number; benefits: number; portage: number; projected: number; partner: number; other: number };
+	/**
+	 * Taxable income counted, by source; `portage` = the payslips read, `estimated` = past months
+	 * without a payslip (counted like the month before), `projected` = months still to come, until December.
+	 */
+	income: { before: number; benefits: number; portage: number; estimated: number; projected: number; partner: number; other: number };
+	estimatedMonths: number;
+	/** Part of `withheldSoFar` that belongs to the estimated months. */
+	withheldEstimated: number;
 	projectedMonths: number;
 	/** Part of the tax due to the other income (it may pay its own instalments: left out of the portage's provision). */
 	otherTax: number;
@@ -749,7 +1020,7 @@ export function taxAlerts(payslips: Payslip[], opts: { provisions?: PortageTaxPr
 	const prev = withRate[withRate.length - 2];
 	const base = taxableBase;
 	const out: TaxAlert[] = [];
-	const today = opts.aujourdhui ?? new Date().toISOString().slice(0, 10);
+	const today = opts.aujourdhui ?? todayIso();
 	const byYear = new Map<number, number>();
 	for (const pr of opts.provisions ?? []) {
 		const year = Number(pr.mois.slice(0, 4));
@@ -800,12 +1071,21 @@ export function settlementText(y: Pick<PortageYearTax, 'year' | 'balance' | 'ins
 	return y.instalments > 1 ? `de septembre à décembre ${next}` : `en septembre ${next}`;
 }
 
+/** « dont 1 mois estimé et 2 mois projetés jusqu'en décembre ». */
+function monthsNote(y: PortageYearTax): string {
+	const parts = [
+		y.estimatedMonths ? `${y.estimatedMonths} mois estimé${y.estimatedMonths > 1 ? 's' : ''} (sans fiche de paie)` : '',
+		y.projectedMonths ? `${y.projectedMonths} mois projeté${y.projectedMonths > 1 ? 's' : ''} jusqu'en décembre` : ''
+	].filter(Boolean);
+	return parts.length ? ` dont ${parts.join(' et ')}` : '';
+}
+
 /** What the estimate counts, in words: « salaire avant le portage 15 430 €, portage 28 813 € dont 3 mois projetés ». */
 function yearIncomeText(y: PortageYearTax): string {
 	const parts = [
 		y.income.before > 0 ? `salaire avant le portage ${eur(y.income.before)}` : '',
 		y.income.benefits > 0 ? `chômage ${eur(y.income.benefits)}` : '',
-		`portage ${eur(y.income.portage + y.income.projected)}${y.projectedMonths ? ` dont ${y.projectedMonths} mois projeté${y.projectedMonths > 1 ? 's' : ''} jusqu'en décembre` : ''}`,
+		`portage ${eur(y.income.portage + y.income.estimated + y.income.projected)}${monthsNote(y)}`,
 		y.income.partner > 0 ? `salaire du conjoint ${eur(y.income.partner)}` : '',
 		y.income.other > 0 ? `autres revenus ${eur(y.income.other)}` : ''
 	];
@@ -855,19 +1135,46 @@ export function yearAlert(y: PortageYearTax, rate: number, provisioned: number, 
 
 /* ---------- Merging an imported document ---------- */
 
+/**
+ * Two activity statements as one: the header of the newer, the months of both (the newer wins on a
+ * month they share). A statement holds one calendar year: without this, importing January's would
+ * drop the reserve set aside the year before.
+ */
+export function mergeStatements(current: ActivityStatement | undefined, incoming: ActivityStatement): ActivityStatement {
+	if (!current) return incoming;
+	const [older, newer] = current.periode > incoming.periode ? [incoming, current] : [current, incoming];
+	const months = new Map(older.mois.map((m) => [m.mois, m]));
+	for (const m of newer.mois) months.set(m.mois, m);
+	return { ...newer, mois: [...months.values()].sort((a, b) => a.mois.localeCompare(b.mois)) };
+}
+
 /** Adds (or replaces) a document; returns a readable summary. */
 export function mergePortageDocument(data: PortageData, doc: { type: 'compte'; v: ActivityStatement } | { type: 'paie'; v: Payslip } | { type: 'ndf'; v: ExpenseReport }): { data: PortageData; resume: string } {
 	if (doc.type === 'compte') {
-		if (data.compte && data.compte.periode > doc.v.periode) return { data, resume: `Compte d'activité ${monthName(doc.v.periode)} ignoré (un plus récent est déjà là)` };
-		return { data: { ...data, compte: doc.v }, resume: `Compte d'activité ${monthName(doc.v.periode)} : ${doc.v.mois.length} mois` };
+		const merged = mergeStatements(data.compte, doc.v);
+		const added = merged.mois.length - (data.compte?.mois.length ?? 0);
+		if (data.compte && data.compte.periode > doc.v.periode) return { data: { ...data, compte: merged }, resume: `Compte d'activité ${monthName(doc.v.periode)} : ${added > 0 ? `${added} mois ajouté${added > 1 ? 's' : ''}` : 'rien de nouveau (un plus récent est déjà là)'}` };
+		return { data: { ...data, compte: merged }, resume: `Compte d'activité ${monthName(doc.v.periode)} : ${doc.v.mois.length} mois` };
 	}
 	if (doc.type === 'paie') {
 		return { data: { ...data, paies: [...data.paies.filter((p) => p.mois !== doc.v.mois), doc.v].sort((a, b) => a.mois.localeCompare(b.mois)) }, resume: `Fiche de paie ${monthName(doc.v.mois)} : ${doc.v.netPaye.toLocaleString('fr-FR')} € net` };
 	}
 	return {
-		data: { ...data, notes: [...data.notes.filter((n) => n.numero !== doc.v.numero), doc.v].sort((a, b) => a.mois.localeCompare(b.mois)) },
+		data: { ...data, notes: [...data.notes.filter((n) => n.numero !== doc.v.numero && !(n.numero.startsWith('lucca:') && n.mois === doc.v.mois)), doc.v].sort((a, b) => a.mois.localeCompare(b.mois)) },
 		resume: `Note de frais ${monthName(doc.v.mois)} : ${doc.v.lignes.length} ligne(s), ${doc.v.total.toLocaleString('fr-FR')} €`
 	};
+}
+
+/**
+ * The document is already in the tab: same payslip month, same expense report number, or an
+ * activity statement no newer than the one held. A document fetched from the portal is then left
+ * alone (#244): the portal's expense report lacks the foreign amounts and the status a manual
+ * import of the expense module's PDF gives.
+ */
+export function isKnownDocument(data: PortageData, doc: { type: 'compte'; v: ActivityStatement } | { type: 'paie'; v: Payslip } | { type: 'ndf'; v: ExpenseReport }): boolean {
+	if (doc.type === 'paie') return data.paies.some((p) => p.mois === doc.v.mois);
+	if (doc.type === 'ndf') return data.notes.some((n) => n.numero === doc.v.numero);
+	return !!data.compte && data.compte.periode >= doc.v.periode;
 }
 
 /** Reads a PDF already extracted into lines: type recognised, then the document. */

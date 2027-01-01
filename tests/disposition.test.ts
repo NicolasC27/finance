@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { countColumns, effectiveOrder, isElementShown, pageHasChoices, resetPageLayout, sanitizeLayout, sizeOfWidth, storedOf, tilesWithBroughtBack, tilesWithStored, withCanvasHeight, withPrefs, type BlockElement, migrateDashboardSplit, migrateKpis } from '../src/lib/layoutModel';
+import { countColumns, effectiveOrder, isElementShown, pageHasChoices, resetPageLayout, sanitizeLayout, sizeOfWidth, storedOf, tilesWithBroughtBack, tilesWithStored, withCanvasHeight, withPrefs, type BlockElement, migrateDashboardSplit, migrateHomeFigures, migrateKpis } from '../src/lib/layoutModel';
 import { leafIds, layoutTiles, naturalCanvasHeight, LEAF_ESTIMATE, MIN_TILE, TILE_GAP, type TileNode } from '../src/lib/tiles';
 
 const IDS = ['kpis', 'balance', 'donut', 'notes'] as const;
@@ -88,7 +88,7 @@ test('stored layout: corrupted values fall back to defaults, valid ones are kept
 		density: 'confort',
 		order: { dashboard: ['a', 'b'] },
 		blocks: { 'dashboard:a': { hidden: true, elements: { legende: false } }, 'dashboard:b': { size: 'S' } },
-		tiles: { dashboard: { tree: { dir: 'row', ratio: 0.999, a: { id: 'a' }, b: { id: 'b' } }, stored: ['c'], height: 200 } },
+		tiles: { dashboard: { tree: { dir: 'row', ratio: 0.999, a: { id: 'a' }, b: { id: 'b' } }, stored: ['c'], height: 90 } },
 		hint: true
 	});
 	assert.equal(sanitizeLayout({ density: 'huge' }).density, 'normal');
@@ -218,4 +218,39 @@ test('home split: blocks move to their canvas with their choices, the figures ke
 	assert.equal(next.blocks['dashboard:balance'], undefined);
 	assert.deepEqual(next.order, { dashboard: ['kpi-solde', 'kpi-budget'], 'dashboard-main': ['recent'], 'dashboard-detail': ['balance'] });
 	assert.equal(migrateDashboardSplit(next), next, 'runs once');
+});
+
+test('a one-row canvas keeps its stored height (home figures row, under the former 200 px floor)', () => {
+	const layout = sanitizeLayout({ tiles: { dashboard: { tree: { dir: 'row', ratio: 0.5, a: { id: 'kpi-solde' }, b: { id: 'kpi-budget' } }, height: 93 } } });
+	assert.equal(layout.tiles.dashboard!.height, 93);
+	assert.equal(sanitizeLayout({ tiles: { dashboard: { tree: { id: 'kpi-solde' }, height: 12 } } }).tiles.dashboard!.height, 90);
+});
+
+test('home figures: the four figure tiles become one block, « Comptes » leaves the detail canvas, once', () => {
+	const old = sanitizeLayout({
+		order: { dashboard: ['kpi-solde', 'kpi-budget'], 'dashboard-detail': ['balance', 'comptes'] },
+		blocks: { 'dashboard:kpi-solde': { elements: { courbe: false } }, 'dashboard-detail:comptes': { elements: { cashback: false } }, 'dashboard-detail:balance': { elements: { legende: false } } },
+		tiles: {
+			dashboard: { tree: { dir: 'row', ratio: 0.5, a: { id: 'kpi-solde' }, b: { id: 'kpi-budget' } }, height: 93, stored: ['kpi-sorties'] },
+			'dashboard-detail': { tree: { dir: 'row', ratio: 0.6, a: { id: 'balance' }, b: { id: 'comptes' } }, height: 700, stored: ['notes'] }
+		}
+	});
+	const next = migrateHomeFigures(old);
+	assert.equal(next.tiles.dashboard, undefined, 'the figures row is measured again from its default');
+	assert.equal(next.order.dashboard, undefined);
+	assert.equal(next.blocks['dashboard:kpi-solde'], undefined);
+	assert.deepEqual(leafIds(next.tiles['dashboard-detail']!.tree), ['balance']);
+	assert.equal(next.tiles['dashboard-detail']!.height, undefined);
+	assert.deepEqual(next.tiles['dashboard-detail']!.stored, ['notes']);
+	assert.deepEqual(next.order['dashboard-detail'], ['balance']);
+	assert.equal(next.blocks['dashboard-detail:comptes'], undefined);
+	assert.deepEqual(next.blocks['dashboard-detail:balance'], { elements: { legende: false } });
+	assert.equal(migrateHomeFigures(next), next, 'runs once');
+});
+
+test('home figures: all four figures stored keep the new block stored', () => {
+	const old = sanitizeLayout({ tiles: { dashboard: { stored: ['kpi-solde', 'kpi-entrees', 'kpi-sorties', 'kpi-budget'] } } });
+	assert.deepEqual(migrateHomeFigures(old).tiles.dashboard, { stored: ['figures'] });
+	const untouched = sanitizeLayout({ tiles: { 'dashboard-main': { stored: ['recent'] } } });
+	assert.equal(migrateHomeFigures(untouched), untouched);
 });

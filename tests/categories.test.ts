@@ -5,6 +5,7 @@ import { categorize, ruleFor, setVacationPredicate, type CatRule } from '../src/
 import { MERCHANT_DICT, merchantDictFor } from '../src/lib/merchantDict';
 import { SUB_MERCHANT_DICT, subMerchantDictFor } from '../src/lib/subDict';
 import { merchantKey, rawLabelKey } from '../src/lib/merchant';
+import { subcategorize } from '../src/lib/subcategories';
 
 /** Classification (batch 5 of the review): refunds, sales, Krak card, TotalEnergies, holidays. */
 
@@ -98,4 +99,13 @@ test('dictionaries: every token matches a label that contains it (no dead token)
 		}
 	}
 	assert.deepEqual(dead, []);
+});
+
+test('URSSAF CESU debits are home help, even with « SALAIRE » or a mandate reference', () => {
+	for (const label of ['PRLV SEPA URSSAF NORD PRELEVEMENT SALAIRE CESU + M. DUPONT', 'PRLV SEPA URSSAF NORD PRELEVEMENT CNCESU M. DUPONT', 'PRLV SEPA URSSAF NORD RBB-CESUPRSA123456789012']) {
+		const t = tx(label, -64.3);
+		assert.equal(cat(t), 'logement', label);
+		assert.equal(subcategorize(t, {}, [], new Map()), 'menage-domicile', label);
+	}
+	assert.equal(cat(tx('PRLV SEPA DESCRIPTION CESURE', -64.3)), 'autre');
 });

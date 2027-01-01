@@ -9,6 +9,7 @@ import { readVehicleDocument } from './pdfVehicle';
 import { detectStatementFormat } from './statements';
 import { decodeCsv, detectDelimiter, tokenize } from './csvCore';
 import { detectCsvFormat } from './csvNatixis';
+import { matchesKrakActivitiesHeader } from './csvKrak';
 import { matchesAmazonHeader } from './amazonOrders';
 import { matchesKrakenLedgerHeader } from './csvKraken';
 
@@ -33,6 +34,7 @@ export type ImportFamily =
 	| 'qif'
 	| 'camt'
 	| 'krak-pdf'
+	| 'krak-csv'
 	| 'natixis-pdf'
 	| 'impot-pdf'
 	| 'infoportage'
@@ -62,6 +64,7 @@ export const FAMILY_LABELS: Record<ImportFamily, string> = {
 	qif: 'Relevé QIF',
 	camt: 'Relevé CAMT',
 	'krak-pdf': 'Relevé Krak (PDF)',
+	'krak-csv': 'Activité Krak (CSV)',
 	'natixis-pdf': 'Document Natixis (PDF)',
 	'impot-pdf': "Avis d'impôt (PDF)",
 	infoportage: 'Document InfoPortage (PDF)',
@@ -105,6 +108,7 @@ export function detectFile(name: string, buffer: ArrayBuffer): Detection | Unrec
 	const fields = tokenize(firstLine, detectDelimiter(firstLine))[0] ?? [];
 	if (matchesAmazonHeader(fields)) return { famille: 'amazon', cible: 'transactions' };
 	if (matchesKrakenLedgerHeader(fields)) return { famille: 'kraken-csv', cible: 'transactions' };
+	if (matchesKrakActivitiesHeader(fields)) return { famille: 'krak-csv', cible: 'transactions' };
 	const csv = detectCsvFormat(text);
 	if (csv === 'cm') return { famille: 'cm-csv', cible: 'transactions' };
 	if (csv === 'natixis') return { famille: 'natixis-csv', cible: 'transactions' };

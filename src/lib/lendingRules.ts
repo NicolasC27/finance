@@ -63,12 +63,12 @@ export interface UsuryTable {
 	mortgage: { under10y: number; from10to20y: number; from20y: number; variable: number; bridge: number };
 }
 
-/** Usury rates (TAEG ceilings, %), Banque de France, from 1 October 2026. */
+/** Usury rates (TAEG ceilings, %), Banque de France, from 1 January 2027. */
 export const USURY: UsuryTable = {
-	quarter: 'T4 2026',
-	since: '2026-10-01',
-	consumer: { upTo3000: 23.6, upTo6000: 15.76, above6000: 8.56 },
-	mortgage: { under10y: 4.09, from10to20y: 4.68, from20y: 5.4, variable: 5.52, bridge: 6.49 }
+	quarter: 'T1 2027',
+	since: '2027-01-01',
+	consumer: { upTo3000: 23.84, upTo6000: 15.73, above6000: 8.63 },
+	mortgage: { under10y: 4.13, from10to20y: 4.73, from20y: 5.53, variable: 5.76, bridge: 6.64 }
 };
 export const USURY_MAX_AGE_MONTHS = 4;
 

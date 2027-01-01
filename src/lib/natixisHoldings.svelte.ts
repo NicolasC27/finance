@@ -1,4 +1,5 @@
 import type { FundHolding, NatixisNotice, NatixisHoldings, AvailabilitySegment, NatixisPayment } from './pdfNatixis';
+import { todayIso } from './rangeCalendar';
 
 /**
  * Store of the Natixis employee savings (SPEC v14 §F.2) — `budget:natixis-holdings`.
@@ -128,7 +129,7 @@ export function getNatixisEstimate(): NatixisEstimate | null {
 	const snap = natixisState.snapshot;
 	if (!h && !snap) return null;
 	const today = new Date();
-	const asOf = today.toISOString().slice(0, 10);
+	const asOf = todayIso(today);
 	const daysFrom = (iso: string) => Math.max(0, Math.round((today.getTime() - new Date(`${iso}T12:00:00`).getTime()) / 86_400_000));
 	let weighted = 0;
 	let weightTotal = 0;
@@ -313,7 +314,7 @@ export function addManualHolding(input: { fund: string; amount: number; availabl
 	const fund = input.fund.trim().toUpperCase();
 	if (!fund || !(input.amount > 0)) return;
 	const current = natixisState.holdings;
-	const valuedAt = current?.valuedAt ?? new Date().toISOString().slice(0, 10);
+	const valuedAt = current?.valuedAt ?? todayIso();
 	const holding: FundHolding = {
 		fund,
 		availableAt: input.availableAt || 'retraite',

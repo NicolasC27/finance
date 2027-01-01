@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { CategoryId, Transaction } from '../src/lib/types';
-import { monthlyAnalytics, monthRange, movingAverage, pctChange, seriesStats } from '../src/lib/analytics';
+import { monthDrivers, monthlyAnalytics, monthRange, movingAverage, pctChange, savingsMonths, seriesStats } from '../src/lib/analytics';
 
 const tx = (label: string, booking: string, amount: string, cd: 'DBIT' | 'CRDT' = 'DBIT', extra: Partial<Transaction> = {}): Transaction =>
 	({
@@ -74,4 +74,35 @@ test('movingAverage / pctChange / seriesStats', () => {
 	assert.equal(s.total, 350);
 	assert.deepEqual(s.best, { index: 2, value: 300 });
 	assert.deepEqual(s.worst, { index: 1, value: -50 });
+});
+
+test('pourquoi ce mois : trois catégories les plus loin de leur médiane', () => {
+	const series = {
+		alimentation: [300, 320, 310, 500, 305],
+		voiture: [100, 100, 100, 20, 100],
+		loisirs: [50, 60, 55, 58, 52],
+		sante: [0, 0, 0, 40, 0],
+		energie: [80, 80, 80, 70, 80]
+	};
+	const d = monthDrivers(series, 3, [0, 1, 2, 3, 4]);
+	assert.deepEqual(
+		d.map((x) => [x.id, x.delta]),
+		[
+			['alimentation', 192.5],
+			['voiture', -80],
+			['sante', 40]
+		],
+		'median of the other complete months, largest gap first, small gaps out'
+	);
+	assert.equal(d[0]!.median, 307.5);
+	assert.deepEqual(monthDrivers(series, 3, [0, 1, 3]), [], 'needs three reference months');
+	assert.deepEqual(monthDrivers({ a: [10, 12, 11, 14] }, 3, [0, 1, 2]), [], 'gaps under 10 € left out');
+});
+
+test('mois retenus pour l’épargne : partiels, vides et sans revenu à part', () => {
+	const r = savingsMonths(
+		{ months: ['2026-01', '2026-02', '2026-03', '2026-04', '2026-05'], income: [2000, 0, 0, 2100, 900], expenses: [1500, 0, 1200, 1800, 400] },
+		[4]
+	);
+	assert.deepEqual(r, { kept: [0, 3], noIncome: [2] });
 });

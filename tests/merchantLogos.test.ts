@@ -155,7 +155,10 @@ test('merchantLogo: the French brands added from the other collections', () => {
 		['Credit Mutuel Assurances', 'Crédit Mutuel'],
 		['Doctolib', 'Doctolib'],
 		['Kraken', 'Kraken'],
-		['Caisse Allocations Familiales Du Rhone', 'CAF']
+		['Caisse Allocations Familiales Du Rhone', 'CAF'],
+		['PAIEMENT CB 2201 LUXEMBOURG PAYPAL *PADDLE.N CARTE 3456', 'Paddle'],
+		['PAIEMENT CB 1003 14,99 USD R O O N CARTE 9944', 'Roon'],
+		['PAIEMENT CB 0707 AVENUE MARNIX WISE CARTE 2345', 'Wise']
 	]) assert.equal(merchantLogo(label)?.name, name, label);
 	for (const label of ['Cafe Du Parc', 'CAF DE LA GARE', 'Limerick Pub Lyon', 'Lime Tree', 'Boltanski Dupont', 'Hotel Indigo Paris', 'Bouygues Immobilier', 'Disney Store Paris']) assert.equal(merchantLogo(label), null, label);
 	for (const [label, name] of [['PAYPAL *CDISCOUNT', 'Cdiscount'], ['KLARNA*DECATHLON', 'Decathlon'], ['PAYPAL *AMZN MKTP FR', 'Amazon'], ['OUIGO TGV', 'Ouigo']]) assert.equal(merchantLogo(label)?.name, name, label);

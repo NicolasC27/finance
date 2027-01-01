@@ -1,5 +1,6 @@
 import type { CategoryId, Transaction } from './types';
 import { persistJson } from './storage';
+import { undoable } from './undo.svelte';
 import { txKey } from './categories';
 import { getTransactions } from './store.svelte';
 import { todayIso } from './forecast';
@@ -50,6 +51,8 @@ function load(): CashWallet {
 }
 
 const stored = $state({ wallet: load() });
+
+undoable(WALLET_KEY, () => (stored.wallet = load()));
 
 /** Replaces the stored wallet (never its start, derived) and persists it. */
 function save(w: CashWallet): void {

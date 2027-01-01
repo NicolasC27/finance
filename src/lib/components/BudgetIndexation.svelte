@@ -11,15 +11,18 @@
 	import { undoableIndexation, indexationToSuggest, indexBudgets, type Indexation } from '$lib/indexation';
 	import { getPriceItemSpends, monthsBefore } from '$lib/priceItems.svelte';
 	import { undoIndexation, applyIndexation, financeSettings } from '$lib/financeSettings.svelte';
+	import { todayIso } from '$lib/rangeCalendar';
+	import type { MenuInput } from '$lib/contextMenu.svelte';
 
 	/**
 	 * Indexed budgets: in one click, envelopes follow inflation, either everywhere at the same rate
 	 * (latest INSEE year-on-year change) or item by item (each category's own inflation, from your
-	 * spending over the last 12 months). Offered in January; preview before applying; can be undone
-	 * for 30 days (toast, then link).
+	 * spending over the last 12 months). Offered by a banner in January only; the rest of the year
+	 * the preview and the undo (30 days) are entries of the block menu (`menuItems`); preview before
+	 * applying.
 	 */
 
-	const today = new Date().toISOString().slice(0, 10);
+	const today = todayIso();
 	const MONTH_NAMES = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
 	const globalRate = RECENT_INFLATION.taux;
 	const source = `INSEE, ${MONTH_NAMES[Number(RECENT_INFLATION.mois.slice(5, 7)) - 1]} ${RECENT_INFLATION.mois.slice(0, 4)} sur un an`;
@@ -58,6 +61,14 @@
 		undoIndexation();
 		showToast('Indexation annulée : enveloppes d’avant rétablies');
 	}
+
+	/** Entries of the categories block menu: the preview, and the undo while it is possible. */
+	export function menuItems(): MenuInput[] {
+		return [
+			{ label: "Indexer les enveloppes sur l'inflation…", onSelect: () => (open = true) },
+			latest && undoable && { label: `Annuler l'indexation du ${formatDate(latest.date)}`, onSelect: undo }
+		];
+	}
 </script>
 
 {#if suggested && !open}
@@ -65,14 +76,6 @@
 		<span class="min-w-0 flex-1">Nouvelle année : tes enveloppes peuvent suivre l'inflation ({pct(globalRate)} sur un an).</span>
 		<button type="button" class="btn btn-primary btn-sm" onclick={() => (open = true)}>Voir l'aperçu</button>
 	</div>
-{:else if !open}
-	<p class="meta-xs mb-2 flex flex-wrap items-center gap-x-2">
-		<button type="button" class="cursor-pointer font-medium hover:underline" style="color: var(--accent);" onclick={() => (open = true)}>Indexer les enveloppes sur l'inflation</button>
-		{#if latest}
-			<span>· indexées le {formatDate(latest.date)} ({latest.mode === 'global' ? pct(Object.values(latest.taux)[0] ?? 0) : 'par poste'})</span>
-			{#if undoable}<button type="button" class="cursor-pointer hover:underline" onclick={undo}>annuler</button>{/if}
-		{/if}
-	</p>
 {/if}
 
 {#if open}

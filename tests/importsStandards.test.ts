@@ -343,6 +343,14 @@ test('guard: re-importing the same statement → strict duplicates left to addIm
 	assert.deepEqual(kept.map(txKey), ofx.map(txKey));
 });
 
+test('guard: a quick entry is not a known movement, the statement line lands to replace it', () => {
+	const entry: Transaction = { ...csvTx('2026-09-14', '61.30', 'DBIT', 'courses'), source: 'manual' };
+	const line: Transaction = { ...csvTx('2026-09-14', '61.30', 'DBIT', 'PAIEMENT CB 1409 SUPERMARCHE'), source: 'ofx' };
+	const { kept, skipped } = skipKnownMovements([entry], [line]);
+	assert.equal(skipped, 0);
+	assert.deepEqual(kept.map(txKey), [txKey(line)]);
+});
+
 /** Demo transactions are ignored by the guard (not a real account). */
 test('guard: two coffees on the same day, only one known → only one added; other account or other amount → added', () => {
 	const cafe = (account = 'cm-00012345678', amount = '2.50'): Transaction => ({

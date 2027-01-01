@@ -23,8 +23,10 @@ export const SUBCATEGORIES: Subcategory[] = [
 	{ id: 'loyer-charges', categoryId: 'logement', label: 'Loyer & charges' },
 	{ id: 'assurance-habitat', categoryId: 'logement', label: 'Assurance habitation' },
 	{ id: 'travaux-equipement', categoryId: 'logement', label: 'Travaux & équipement' },
+	{ id: 'menage-domicile', categoryId: 'logement', label: 'Ménage & services à domicile' },
 	// energie
-	{ id: 'electricite-gaz', categoryId: 'energie', label: 'Électricité & gaz' },
+	{ id: 'electricite-gaz', categoryId: 'energie', label: 'Électricité' },
+	{ id: 'gaz', categoryId: 'energie', label: 'Gaz' },
 	{ id: 'eau', categoryId: 'energie', label: 'Eau' },
 	// transport
 	{ id: 'transports-commun', categoryId: 'transport', label: 'Transports en commun' },
@@ -201,6 +203,7 @@ export const SUB_MERCHANT_DICT: Record<string, string[]> = {
 		'COPROPRIETE'
 	],
 	'assurance-habitat': ['ASSURANCE HABITATION', 'ASSURANCE LOGEMENT', 'ASSURANCE MAISON', 'MRH'],
+	'menage-domicile': ['CESU', 'FEMME DE MENAGE', 'AIDE A DOMICILE', 'SERVICES A DOMICILE', 'SHIVA', 'O2 CARE', 'ADHAP', 'WECASA', 'HELPLING'],
 	'travaux-equipement': [
 		'PLOMBERIE',
 		'MENUISERIE',
@@ -217,13 +220,13 @@ export const SUB_MERCHANT_DICT: Record<string, string[]> = {
 		'TOTAL ENERGIE', // same
 		'ENI',
 		'EKWATEUR',
-		'GDF',
 		'ALTERNA ENERGIE',
 		'PLUM ENERGIE',
 		'VATTENFALL',
 		'OHM ENERGIE',
 		'MINT ENERGIE'
 	],
+	gaz: ['GRDF', 'GDF', 'BUTAGAZ', 'ANTARGAZ', 'PRIMAGAZ', 'FINAGAZ', 'GAZ DE BORDEAUX', 'GAZ EUROPEEN'],
 	eau: ['VEOLIA', 'SUEZ', 'SAUR', 'REGIE DES EAUX', 'SERVICE DES EAUX', 'EAU POTABLE', 'COMPAGNIE DES EAUX'],
 	carburant: [
 		'TOTAL ACCESS',
@@ -397,7 +400,24 @@ export const SUB_MERCHANT_DICT: Record<string, string[]> = {
 		'MEDECIN',
 		'INFIRMIER',
 		'PODOLOGUE',
-		'DERMATO'
+		'DERMATO',
+		'DR',
+		'MEDECINS',
+		'CABINET MEDICAL',
+		'CENTRE MEDICAL',
+		'MAISON MEDICALE',
+		'CENTRE DENTAIRE',
+		'ORTHODONTISTE',
+		'RADIOLOGIE',
+		'IMAGERIE MEDICALE',
+		'OPHTALMO',
+		'OPHTALMOLOGISTE',
+		'GYNECOLOGUE',
+		'PEDIATRE',
+		'CARDIOLOGUE',
+		'ORTHOPTISTE',
+		'SAGE FEMME',
+		'DOCTOLIB'
 	],
 	mutuelle: ['OPTICIEN', 'OPTIQUE', 'MUTUELLE', 'MGEN', 'CPAM', 'AMELI', 'COMPLEMENTAIRE SANTE', 'LUNETTES'],
 	salaire: ['VIREMENT SALAIRE', 'SALAIRE'],
@@ -416,6 +436,10 @@ export const TOTAL_TOKENS: ReadonlySet<string> = new Set(['TOTALENERGIES', 'TOTA
 /** Ordered entries: at equal length, the first subcategory wins. */
 const SUB_DICT_ENTRIES = Object.entries(SUB_MERCHANT_DICT) as [string, string[]][];
 const COMPILED = compileTokens(SUB_DICT_ENTRIES);
+
+
+/** URSSAF CESU direct debits (« SALAIRE CESU », « CNCESU », mandate references « CESUPRSA… »): home help, whatever word comes before. */
+export const CESU_LABEL = /\b(?:CN)?CESU(?:[A-Z]{4})?\d*\b/;
 
 /**
  * Fine dictionary match for a merchant key (and the normalised raw label for tokens that

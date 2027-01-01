@@ -4,25 +4,33 @@
  * Card grids follow the width of their tile: see tileGrid.ts.
  */
 
-/** Blocks of the Budget page, in default order. */
-export const BUDGET_BLOCKS = ['resume', 'cascade', 'objectifs', 'vacances', 'categories', 'conseils', 'previsions'] as const;
+/**
+ * Blocks of the Budget page, in default order: the envelopes first, under the summary strip of the
+ * page header (the former Résumé block); the waterfall starts stored (its `waterfall` entry below);
+ * the former Prévisions block became the « À venir » part of the strip.
+ */
+export const BUDGET_BLOCKS = ['categories', 'objectifs', 'vacances', 'conseils', 'cascade'] as const;
 
 export type BudgetBlockId = (typeof BUDGET_BLOCKS)[number];
 
-/** Former collapsible section of the Budget page and the block that replaces it. */
+/**
+ * Former collapsible section of the Budget page and the block that replaces it. `waterfall` is no
+ * former section: collapsed by default, it moves the waterfall to the stored blocks once, on every
+ * layout (default or customised), and the user's later choice stays.
+ */
 export const SECTION_BLOCKS: readonly { section: string; block: BudgetBlockId }[] = [
 	{ section: 'goals', block: 'objectifs' },
 	{ section: 'vacations', block: 'vacances' },
 	{ section: 'categories', block: 'categories' },
 	{ section: 'advisor', block: 'conseils' },
-	{ section: 'forecast', block: 'previsions' }
+	{ section: 'waterfall', block: 'cascade' }
 ];
 
 /**
  * Sections still collapsed (stored choice, or collapsed by default like Conseils and Prévisions)
  * that must become stored blocks. The caller then marks each section expanded, so a later visit
  * finds nothing left to move and the block keeps the user's own choice. A block absent for now (no
- * advice or forecast yet) is left for a later visit: nothing is stored for it.
+ * advice yet) is left for a later visit: nothing is stored for it.
  */
 export function sectionsToMigrate(isCollapsed: (section: string) => boolean, isPresent: (block: BudgetBlockId) => boolean = () => true): { section: string; block: BudgetBlockId }[] {
 	return SECTION_BLOCKS.filter((s) => isCollapsed(s.section) && isPresent(s.block));

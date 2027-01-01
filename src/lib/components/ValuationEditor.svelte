@@ -3,6 +3,7 @@
 	import { updateAsset } from '$lib/assets.svelte';
 	import { validateValuation, type Asset } from '$lib/assets';
 	import { patchRetainValue } from '$lib/vehicle';
+	import { todayIso } from '$lib/rangeCalendar';
 
 	/**
 	 * Hand-entered valuation: trade-in, private sale, dealer price, and comparable ads (add, edit,
@@ -12,7 +13,7 @@
 	 */
 	let { bien: asset, onDone, framed = true }: { bien: Asset; onDone: () => void; framed?: boolean } = $props();
 
-	const today = new Date().toISOString().slice(0, 10);
+	const today = todayIso();
 	const s = (v: number | undefined) => (v === undefined ? '' : String(v));
 	const initial = untrack(() => asset);
 	const c = initial.vehicle?.cote;

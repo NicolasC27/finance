@@ -1,4 +1,4 @@
-import type { ActivityMonth, Payslip } from './portage';
+import { monthSetAside, type ActivityMonth, type Payslip } from './portage';
 
 /**
  * Where an invoice goes (pure, testable): the month's revenue split into what the umbrella
@@ -6,7 +6,8 @@ import type { ActivityMonth, Payslip } from './portage';
  * provision, culture vouchers), the employer and employee contributions, the withholding tax,
  * your half of the meal vouchers, the expenses paid back, and the net salary. Built from the
  * activity statement and the payslip of the month. The statement prints its deductions with a
- * minus sign and the parser keeps it: every row is taken as an absolute value here. The employer
+ * minus sign and the parser keeps it: every row is taken as an absolute value here, except the
+ * reserve and the provision, which a month can give back (they keep their direction). The employer
  * contributions are what remains once everything else is known, unless the statement gives them
  * (then the rest, if any, is « autres retenues »). When the documents do not add up, `gap` says
  * by how much and the shares stay fractions of the revenue.
@@ -24,11 +25,26 @@ export interface FlowSegment {
 	percent: number;
 }
 
+/** The four groups the bar shows: kept by the company, contributions and tax, yours beside the salary, the net salary. */
+export type FlowGroupId = 'societe' | 'prelevements' | 'cote' | 'net';
+
+export interface FlowGroup {
+	id: FlowGroupId;
+	label: string;
+	amount: number;
+	/** Whole percent of the revenue (the groups sum to 100 when the documents add up). */
+	percent: number;
+	/** Its parts, for the tooltip. */
+	parts: FlowSegment[];
+}
+
 export interface InvoiceFlow {
 	/** Revenue excluding VAT. */
 	total: number;
-	/** From the invoice to your pocket, left to right; empty parts left out. */
+	/** From the invoice to your pocket, left to right; empty parts left out (a part given back is negative). */
 	segments: FlowSegment[];
+	/** The segments in four groups, left to right; a group of nothing left out. */
+	groups: FlowGroup[];
 	/** Net salary (expenses paid back excluded) over the revenue. */
 	netShare: number;
 	/** What the parts add up to beyond the revenue (0 when the documents agree, negative when something is missing). */
@@ -49,6 +65,13 @@ const LABELS: Record<FlowId, string> = {
 	frais: 'Frais remboursés',
 	net: 'Salaire net'
 };
+
+const GROUPS: { id: FlowGroupId; label: string; parts: FlowId[] }[] = [
+	{ id: 'societe', label: 'Gardé par la société', parts: ['gestion', 'activite'] },
+	{ id: 'prelevements', label: 'Cotisations et impôt', parts: ['patronales', 'autres', 'cotisations', 'impot'] },
+	{ id: 'cote', label: 'À toi, hors salaire', parts: ['reserve', 'provision', 'cheques', 'titres', 'frais'] },
+	{ id: 'net', label: 'Salaire net', parts: ['net'] }
+];
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const abs = (v: number | undefined): number => Math.abs(v ?? 0);
@@ -76,8 +99,7 @@ export function invoiceFlow(activity: ActivityMonth | undefined, payslip: Paysli
 	const gestion = abs(activity.fraisGestion);
 	const activite = abs(activity.chargesActivite);
 	const cheques = abs(activity.cheques);
-	const provision = abs(activity.provision);
-	const reserve = abs(activity.reserve);
+	const { provision, reserve } = monthSetAside(activity);
 	const frais = abs(payslip?.rembFrais ?? activity.rembFrais);
 	const brut = abs(payslip?.brut ?? activity.brut);
 	const impot = abs(payslip?.pas?.montant ?? activity.impot);
@@ -104,15 +126,26 @@ export function invoiceFlow(activity: ActivityMonth | undefined, payslip: Paysli
 		['frais', frais],
 		['net', net]
 	];
-	const kept = raw.filter(([, v]) => v > 0.005);
+	const kept = raw.filter(([, v]) => Math.abs(v) > 0.005);
 	const sum = kept.reduce((s, [, v]) => s + v, 0);
+	const positive = kept.reduce((s, [, v]) => s + Math.max(0, v), 0);
 	const percents = roundPercents(
-		kept.map(([, v]) => v),
-		Math.round((sum / total) * 100)
+		kept.map(([, v]) => Math.max(0, v)),
+		Math.round((positive / total) * 100)
+	);
+	const segments = kept.map(([id, v], i) => ({ id, label: LABELS[id], amount: r2(v), share: v / total, percent: v > 0 ? percents[i]! : 0 }));
+	const grouped = GROUPS.map((g) => {
+		const parts = segments.filter((x) => g.parts.includes(x.id));
+		return { id: g.id, label: g.label, amount: r2(parts.reduce((t, x) => t + x.amount, 0)), parts };
+	}).filter((g) => g.amount > 0.005);
+	const groupPercents = roundPercents(
+		grouped.map((g) => g.amount),
+		Math.round((grouped.reduce((s, g) => s + g.amount, 0) / total) * 100)
 	);
 	return {
 		total,
-		segments: kept.map(([id, v], i) => ({ id, label: LABELS[id], amount: r2(v), share: v / total, percent: percents[i]! })),
+		segments,
+		groups: grouped.map((g, i) => ({ ...g, percent: groupPercents[i]! })),
 		netShare: net / total,
 		gap: r2(sum - total)
 	};

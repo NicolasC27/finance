@@ -1,4 +1,5 @@
 import type { Change } from './whatIf';
+import { todayIso } from './rangeCalendar';
 import {
 	APPLICATION_FEE,
 	EXCEPTION_DEBT_RATIO,
@@ -383,7 +384,7 @@ export function verdictOf(criteria: readonly Pick<Criterion, 'status' | 'weight'
 
 /** Acceptance checklist of the scenario's new loans (with their insurance) for a household. */
 export function bankStudy(input: StudyInput, loans: readonly LoanAnalysis[]): Study {
-	const today = input.today ?? new Date().toISOString().slice(0, 10);
+	const today = input.today ?? todayIso();
 	const income = weightedIncome(input.incomes);
 	const newMonthly = r2(loans.reduce((s, l) => s + l.totalMonthly, 0));
 	const rentKept = loans.some((l) => l.loan.replacesRent) ? 0 : Math.max(0, input.rent);

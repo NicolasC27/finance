@@ -7,6 +7,11 @@ import { computeAccounts } from '../src/lib/accountBalances';
 const ACC = 'cm-00012345678';
 const NOW = new Date(2026, 9, 12);
 
+test('operations read from the bank on the statement\'s last day count after its balance', () => {
+	const txs = [op('2026-11-03', -100, { balance_after: 1000 }), op('2026-11-03', -20, { source: 'bank-api' }), op('2026-11-04', -5, { source: 'bank-api' })];
+	assert.equal(computeAccounts(txs, [], NOW)[0]!.computed, 975);
+});
+
 function op(date: string, amount: number, extra: Partial<Transaction> = {}): Transaction {
 	return {
 		transaction_amount: { amount: Math.abs(amount).toFixed(2), currency: 'EUR' },
@@ -66,4 +71,12 @@ test('quick entries of the anchor day count, bank rows of that day are already i
 	assert.equal(view(txs, registry()).balance, 885);
 	const reconciled = view([op('2026-10-12', -15, { source: 'manual' })], registry({ balance: 1000, balanceAt: '2026-10-12' }));
 	assert.equal(reconciled.balance, 985);
+});
+
+test('on the anchor day the end of the balance chain wins, whatever the order of the rows', () => {
+	const rows = [op('2026-10-01', 1000, { balance_after: 1000 }), op('2026-10-05', -41.7, { balance_after: 958.3 }), op('2026-10-05', -13.3, { balance_after: 945 })];
+	assert.equal(view(rows, registry()).balance, 945);
+	assert.equal(view([...rows].reverse(), registry()).balance, 945);
+	const copies = rows.slice(1).map((r) => ({ ...r, remittance_information: ['COPIE ' + r.remittance_information[0]] }));
+	assert.equal(view([...rows, ...copies], registry()).balance, 945, 'the same day read from two exports');
 });

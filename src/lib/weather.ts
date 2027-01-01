@@ -85,12 +85,33 @@ export function parseForecast(json: unknown): Weather | null {
 	return { code, temperature, max, min, precipitation, at };
 }
 
+/** Daily mean temperatures of an answer with `daily.time` and `daily.temperature_2m_mean`, days without value left out. */
+export function parseDailyMeans(json: unknown): Record<string, number> {
+	const d = (json as { daily?: { time?: unknown[]; temperature_2m_mean?: unknown[] } } | null)?.daily;
+	const out: Record<string, number> = {};
+	if (!Array.isArray(d?.time) || !Array.isArray(d?.temperature_2m_mean)) return out;
+	d.time.forEach((day, i) => {
+		const t = num(d.temperature_2m_mean![i]);
+		if (typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) && t !== null) out[day] = Math.round(t * 10) / 10;
+	});
+	return out;
+}
+
 export const QUERY_RULE = 'Nom de ville attendu (2 à 60 caractères : lettres, chiffres, espaces, apostrophes, tirets, virgules, points).';
 
 /**
  * Town query the geocoder accepts, or null: 2 to 60 characters of letters (with their accents),
  * digits, spaces and the punctuation of place names (« Aix-en-Provence », « St. Louis », « Lyon, France »).
  */
+/** First day of [from, to] missing from `days` (ISO keys), null when none is. */
+export function firstMissingDay(days: Record<string, number>, from: string, to: string): string | null {
+	for (let t = Date.parse(`${from}T00:00:00Z`), end = Date.parse(`${to}T00:00:00Z`); t <= end; t += 86_400_000) {
+		const day = new Date(t).toISOString().slice(0, 10);
+		if (!(day in days)) return day;
+	}
+	return null;
+}
+
 export function cleanQuery(q: unknown): string | null {
 	if (typeof q !== 'string') return null;
 	const text = q.normalize('NFC').replace(/\s+/g, ' ').trim();

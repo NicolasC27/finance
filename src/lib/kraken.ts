@@ -7,7 +7,7 @@
  * - Kraken symbol mapping (XXBT→BTC, ZEUR→EUR…)
  * - 10 s timeout + 1 retry; any network/CORS error is non-fatal
  */
-import type { KrakenLedgerEntry } from './csvKraken';
+import { krakenParisDay, type KrakenLedgerEntry } from './csvKraken';
 import { diskState } from './diskStorage';
 import { serverError } from './localApi';
 
@@ -422,10 +422,11 @@ export async function fetchLedgers(
 				txid,
 				refid: l.refid,
 				at,
-				date: at.slice(0, 10),
+				date: krakenParisDay(at) ?? at.slice(0, 10),
 				type: l.type.toLowerCase(),
 				subtype: (l.subtype ?? '').toLowerCase(),
 				asset: displaySymbol(l.asset.toUpperCase()),
+				code: l.asset.toUpperCase(),
 				amount: Number(l.amount),
 				fee: Number(l.fee) || 0,
 				balance: Number(l.balance)

@@ -1,6 +1,10 @@
 import { checkpoint, diskState, settleWrites } from './diskStorage';
 import { setRestoreHooks } from './backup';
+import { persistRaw } from './storage';
+import { restoreTransactions } from './store.svelte';
+import { patchOverrides } from './budget.svelte';
 import type { PointInfo } from './restorePoints';
+import type { CategoryId, Transaction } from './types';
 
 /**
  * Restore points, app side: taken on the server right before a risky change (import, bulk edit,
@@ -60,4 +64,33 @@ export async function rollbackTo(id: number): Promise<PointInfo> {
 	if (!run) throw new Error('Historique indisponible : les données ne sont pas dans la base.');
 	const r = await run;
 	return r.avant;
+}
+
+/** Brings back operations deleted since a point, without going back (a point is taken first). */
+export async function bringBackOperations(txs: Transaction[], keys: string[]): Promise<void> {
+	const point = restorePoint(`avant rétablissement de ${keys.length} opération${keys.length > 1 ? 's' : ''}`);
+	restoreTransactions(txs, keys);
+	await point;
+	await settleWrites();
+}
+
+/** Puts manual categories back as they were (null = automatic), a point taken first. */
+export async function revertCategories(patch: Record<string, CategoryId | null>): Promise<void> {
+	const n = Object.keys(patch).length;
+	const point = restorePoint(`avant retour de ${n} catégorie${n > 1 ? 's' : ''}`);
+	patchOverrides(patch);
+	await point;
+	await settleWrites();
+}
+
+/**
+ * Puts one piece of data back as it was in a point (`raw` undefined: it did not exist), a point
+ * taken first; the page then reloads so every screen reads it again.
+ */
+export async function restoreKey(key: string, raw: string | undefined, name: string): Promise<void> {
+	const point = restorePoint(`avant retour partiel : ${name}`);
+	if (raw === undefined) localStorage.removeItem(key);
+	else persistRaw(key, raw);
+	await point;
+	await settleWrites();
 }

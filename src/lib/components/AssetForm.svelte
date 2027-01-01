@@ -4,6 +4,7 @@
 	import { assetsState, addAsset, updateAsset } from '$lib/assets.svelte';
 	import { ASSET_TYPES, validateAsset, type Asset, type AssetType } from '$lib/assets';
 	import { BODY_COLORS } from '$lib/vehicle';
+	import { todayIso } from '$lib/rangeCalendar';
 
 	/**
 	 * Form for a possession (add or edit), shown in a right panel on the Patrimoine (Biens block) and
@@ -13,7 +14,7 @@
 	 */
 	let { bien: asset, typeParDefaut: defaultType = 'instrument', onDone, framed = true }: { bien?: Asset; typeParDefaut?: AssetType; onDone: (b?: Asset) => void; framed?: boolean } = $props();
 
-	const today = () => new Date().toISOString().slice(0, 10);
+	const today = () => todayIso();
 	const s = (v: number | undefined) => (v === undefined ? '' : String(v));
 
 	// Initial values (the parent recreates the form with {#key} for another possession)

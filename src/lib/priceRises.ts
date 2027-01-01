@@ -95,5 +95,5 @@ export function abnormalRise(h: PriceRise, inflation: number): boolean {
 
 /** Occurrences per year of a detected cadence. */
 export function periodsPerYear(cadence: string): number {
-	return cadence === 'hebdomadaire' ? 52 : cadence === 'trimestrielle' ? 4 : 12;
+	return cadence === 'hebdomadaire' ? 52 : cadence === 'trimestrielle' ? 4 : cadence === 'annuelle' ? 1 : 12;
 }

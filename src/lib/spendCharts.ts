@@ -31,7 +31,7 @@ export interface SpendingCalendar {
 	/** Average spending per weekday (Monday first) over days with data. */
 	byWeekday: number[];
 	total: number;
-	/** Days without spending in the range (up to the end date). */
+	/** Days without any spending line in the range (up to the end date); a refund day is not one. */
 	emptyDays: number;
 }
 
@@ -86,7 +86,7 @@ export function buildCalendar(days: ReadonlyMap<string, DayTotal>, end: string, 
 			else months[months.length - 1] = { col, key: date.slice(0, 7) };
 		}
 		total += amount;
-		if (amount === 0) emptyDays++;
+		if (!d) emptyDays++;
 		sums[row]! += amount;
 		counts[row]!++;
 	}
@@ -101,6 +101,12 @@ export function buildCalendar(days: ReadonlyMap<string, DayTotal>, end: string, 
 	};
 }
 
+/** Monday-first weeks a calendar ending on `end` needs to reach back to `from` (both AAAA-MM-JJ). */
+export function weeksSpanning(from: string, end: string): number {
+	const monday = (t: number) => t - ((new Date(t).getUTCDay() + 6) % 7) * DAY;
+	return Math.max(1, Math.round((monday(utc(end)) - monday(utc(from))) / (7 * DAY)) + 1);
+}
+
 export interface WaterfallItem {
 	id: string;
 	label: string;
@@ -111,7 +117,7 @@ export interface WaterfallItem {
 export interface WaterfallStep {
 	id: string;
 	label: string;
-	kind: 'income' | 'expense' | 'result';
+	kind: 'income' | 'expense' | 'refund' | 'result';
 	/** Running total before and after the step (the bar spans both). */
 	from: number;
 	to: number;
@@ -121,10 +127,13 @@ export interface WaterfallStep {
 
 /**
  * Month waterfall: income, then each expense (largest first, the tail folded into « Autres » beyond
- * `maxSteps`), then what is left (savings, negative when overspent).
+ * `maxSteps`), then the refunds of the categories that got back more than they spent (one step up,
+ * so the bars add up to the month's net spending), then the month's balance (income − spending,
+ * negative when overspent; not money actually saved).
  */
 export function waterfallSteps(income: number, expenses: readonly WaterfallItem[], maxSteps = 6): WaterfallStep[] {
 	const sorted = expenses.filter((e) => e.amount > 0).sort((a, b) => b.amount - a.amount);
+	const refunded = expenses.reduce((sum, e) => sum + (e.amount < 0 ? -e.amount : 0), 0);
 	const shown = sorted.length > maxSteps ? sorted.slice(0, maxSteps - 1) : sorted;
 	const rest = sorted.length > maxSteps ? sorted.slice(maxSteps - 1).reduce((s, e) => s + e.amount, 0) : 0;
 	const items = rest > 0 ? [...shown, { id: 'autres', label: 'Autres', amount: rest }] : shown;
@@ -134,7 +143,11 @@ export function waterfallSteps(income: number, expenses: readonly WaterfallItem[
 		steps.push({ id: e.id, label: e.label, kind: 'expense', from: run, to: run - e.amount, amount: e.amount, ...(e.color ? { color: e.color } : {}) });
 		run -= e.amount;
 	}
-	steps.push({ id: 'result', label: run >= 0 ? 'Épargne' : 'Dépassement', kind: 'result', from: 0, to: run, amount: run });
+	if (refunded > 0) {
+		steps.push({ id: 'refunds', label: 'Remboursé', kind: 'refund', from: run, to: run + refunded, amount: refunded });
+		run += refunded;
+	}
+	steps.push({ id: 'result', label: 'Solde', kind: 'result', from: 0, to: run, amount: run });
 	return steps.map((s) => ({ ...s, from: Math.round(s.from * 100) / 100, to: Math.round(s.to * 100) / 100, amount: Math.round(s.amount * 100) / 100 }));
 }
 

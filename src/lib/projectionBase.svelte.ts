@@ -1,3 +1,4 @@
+import { financeSettings } from './financeSettings.svelte';
 import { categorize } from './categories';
 import { budgetState } from './budget.svelte';
 import { getMerchantCategoryMap } from './store.svelte';
@@ -9,6 +10,7 @@ import { getInvestments } from './investments.svelte';
 import { monthsBefore } from './priceItems.svelte';
 import { LONG_TERM_INFLATION } from './inflation';
 import { averageSavings, realReturn } from './realReturn';
+import { todayIso } from './rangeCalendar';
 
 /**
  * Inputs shared by the net-worth projection and the what-if simulator: usual monthly income,
@@ -16,7 +18,7 @@ import { averageSavings, realReturn } from './realReturn';
  * principal counted once in loanPrincipal), and the real return of the current mix.
  */
 
-const currentMonth = new Date().toISOString().slice(0, 7);
+const currentMonth = todayIso().slice(0, 7);
 
 const averages = $derived.by(() => {
 	const txs = getBudgetTransactions().filter((t) => !(t.account && t.account in loanState.loans));
@@ -56,4 +58,13 @@ export function getLoanPrincipal(): number {
 /** Real return of the current mix (crypto and current accounts at 0 %, long-term inflation). */
 export function getAutoRealRate(): number {
 	return autoRealRate;
+}
+
+/** Points of return above and below the central case, for the range of a projection. */
+export const PROJECTION_SPREAD = 2;
+
+/** The assumptions of the wealth projection: what the user typed, else what the statements give. */
+export function getProjectionInputs(): { savings: number; realRate: number; years: number } {
+	const settings = financeSettings.projection;
+	return { savings: settings.epargne ?? getBudgetAverages().net + getLoanPrincipal(), realRate: settings.reel ?? getAutoRealRate(), years: settings.annees ?? 10 };
 }

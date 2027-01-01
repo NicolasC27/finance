@@ -53,3 +53,29 @@ test('references changing on every debit and an old history: the insurance is st
 	assert.equal(insurance!.active, true);
 	assert.equal(insurance!.monthly, 19.6, 'jugée sur les 13 derniers mois (tarif actuel)');
 });
+
+test('one supplier, two debit series (fixed instalment « PRE… » and variable bill « EAL… »): both are monthly fixed charges', () => {
+	const txs: Transaction[] = [];
+	const bills = [140.10, 136.20, 92.50, 99.80, 120.5];
+	for (let m = 6; m <= 10; m++) {
+		const mm = String(m).padStart(2, '0');
+		txs.push(tx(`PRLV SEPA VOLTA ENERGIE PRE00${m}000123`, `2026-${mm}-06`, -172.35));
+		txs.push(tx(`PRLV SEPA VOLTA ENERGIE EAL26${m}117627`, `2026-${mm}-29`, -bills[m - 6]!));
+	}
+	const found = detectRecurring(txs, undefined, '2026-11-03').filter((r) => r.label.toUpperCase().includes('VOLTA'));
+	assert.equal(found.length, 2);
+	const fixedOne = found.find((r) => r.key.endsWith(' PRE'))!;
+	const bill = found.find((r) => r.key.endsWith(' EAL'))!;
+	assert.equal(fixedOne.cadence, 'mensuelle');
+	assert.equal(fixedOne.currentAmount, 172.35);
+	assert.ok(fixedOne.fixed && fixedOne.active);
+	assert.equal(bill.cadence, 'mensuelle');
+	assert.ok(bill.fixed && bill.active, 'a regular direct debit with a varying amount is still a fixed charge');
+});
+
+test('one reference family under a label keeps the plain key', () => {
+	const txs = [6, 7, 8, 9].map((m) => tx(`PRLV SEPA ASSUR EXEMPLE RMS00${m}0000000UI`, `2026-0${m}-10`, -20.39));
+	const found = detectRecurring(txs, undefined, '2026-10-01');
+	assert.equal(found.length, 1);
+	assert.ok(!found[0]!.key.endsWith(' RMS'));
+});

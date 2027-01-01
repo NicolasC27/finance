@@ -14,6 +14,7 @@ import { computeTaxReport } from '../src/lib/cryptoTax';
 import { applyPerfEntries, emptyPerf, computePerformance, assetPnl } from '../src/lib/krakenPerf';
 import { parseAmazonOrders, matchAmazonOrders, matchesAmazonHeader, inferCategory } from '../src/lib/amazonOrders';
 import { toEur } from '../src/lib/fiat';
+import { autoClaims } from '../src/lib/refunds';
 
 /**
  * Tests of the pure engines (no browser). Run: npm test
@@ -217,6 +218,20 @@ test('manual subcategory: per transaction then per merchant, consistent with the
 	setSubOverridesSource({ byTx: { [txKey(doc)]: 'carburant' }, byMerchant: {} });
 	assert.equal(subcategorize(doc), 'soins');
 	setSubOverridesSource({ byTx: {}, byMerchant: {} });
+});
+
+/** A practice paid by card (« SELARL DR <name> ») is a visit: Santé › Soins, so a Sécu + mutuelle refund is expected. */
+test('health: « DR <name> » and practice labels are visits, words merely containing DR are not', () => {
+	for (const label of ['PAIEMENT PSC 2910 LYON SELARL DR DUPONT CARTE 1234', 'PAIEMENT CB 0310 PARIS DR MARTIN PAUL CARTE 1234', 'PAIEMENT CB 0310 SOS MEDECINS LYON CARTE 1234', 'PAIEMENT CB 0310 CENTRE DENTAIRE DU PARC CARTE 1234', 'PAIEMENT CB 0310 CABINET RADIOLOGIE NORD CARTE 1234']) {
+		const t = tx(label, '2026-10-29', '40.00');
+		assert.equal(categorize(t), 'sante', label);
+		assert.equal(subcategorize(t), 'soins', label);
+	}
+	assert.equal(subcategorize(tx('PAIEMENT CB 0310 LYON PHARMACIE DR DUPONT CARTE 1234', '2026-10-29')), 'pharmacie');
+	for (const label of ['PAIEMENT CB 0310 LECLERC DRIVE CARTE 1234', 'PAIEMENT CB 0310 ADRESSE BAR CARTE 1234']) assert.notEqual(subcategorize(tx(label, '2026-10-29')), 'soins', label);
+	const visit = tx('PAIEMENT PSC 2910 LYON SELARL DR DUPONT CARTE 1234', '2026-10-29', '40.00');
+	const claims = autoClaims([{ key: txKey(visit), date: '2026-10-29', amount: 40, label: 'SELARL DR DUPONT', categoryId: categorize(visit), subId: subcategorize(visit) }], '2026-11-03');
+	assert.deepEqual(claims.map((c) => [c.source, c.who, c.expected]), [['sante', 'Sécu + mutuelle', 40]]);
 });
 
 /** Outside the holiday period: normal category and subcategory. */

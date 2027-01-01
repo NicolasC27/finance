@@ -126,3 +126,57 @@ export function splitByAsset(history: readonly { date: string; asset: string; ba
 	}
 	return out;
 }
+
+/** Every day from `from` to `to` included (ISO, local calendar). */
+export function eachDay(from: string, to: string): string[] {
+	const out: string[] = [];
+	const d = new Date(`${from}T12:00:00`);
+	const end = new Date(`${to}T12:00:00`).getTime();
+	while (d.getTime() <= end) {
+		out.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
+		d.setDate(d.getDate() + 1);
+	}
+	return out;
+}
+
+const WEEK_MS = 7 * 86_400_000;
+
+export interface PortfolioDaySources {
+	/** Ledger balances per asset, each sorted by date (fiat included). */
+	ledger: ReadonlyMap<string, readonly DailyBalance[]>;
+	/** Daily candles per asset (about the last two years). */
+	daily: Readonly<Record<string, readonly Candle[] | undefined>>;
+	/** Weekly candles per asset (about fourteen years), used where no daily candle exists yet. */
+	weekly: Readonly<Record<string, readonly Candle[] | undefined>>;
+	isFiat: (asset: string) => boolean;
+	toEur: (amount: number, asset: string, date: string) => number | null;
+}
+
+/**
+ * Portfolio value at the end of each day: ledger balance × daily close, or × the close of the last
+ * WEEK already over (a weekly candle is stamped at its opening, so it only counts seven days later:
+ * no price from the future). A day where a held asset has candles but none yet is unknown (null),
+ * never a fake 0; an asset with no candle at all is left out (it is flagged as unpriced elsewhere).
+ */
+export function portfolioValueByDay(days: readonly string[], s: PortfolioDaySources): (number | null)[] {
+	const out: (number | null)[] = new Array<number | null>(days.length).fill(0);
+	for (const [asset, series] of s.ledger) {
+		const balances = balancesAt(series, days);
+		if (s.isFiat(asset)) {
+			for (let k = 0; k < days.length; k++) if (balances[k]! > 0 && out[k] !== null) out[k]! += s.toEur(balances[k]!, asset, days[k]!) ?? 0;
+			continue;
+		}
+		const daily = s.daily[asset] ?? [];
+		const weekly = s.weekly[asset] ?? [];
+		if (daily.length === 0 && weekly.length === 0) continue;
+		const dailyCloses = closesAt(daily, days);
+		const weeklyCloses = closesAt(weekly.map((c) => ({ t: c.t + WEEK_MS - 86_400_000, close: c.close })), days);
+		for (let k = 0; k < days.length; k++) {
+			const bal = balances[k]!;
+			if (bal <= 0 || out[k] === null) continue;
+			const price = dailyCloses[k] ?? weeklyCloses[k];
+			out[k] = price === null || price === undefined ? null : out[k]! + bal * price;
+		}
+	}
+	return out.map((v) => (v === null ? null : Math.round(v * 100) / 100));
+}

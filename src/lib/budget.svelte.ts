@@ -1,13 +1,17 @@
 import type { CategoryId } from './types';
-import { loadOverrides, saveOverrides, txKey } from './categories';
-import { loadSubOverrides, saveSubOverrides, setSubOverridesSource } from './subcategories';
+import { loadOverrides, OVERRIDES_KEY, saveOverrides, txKey } from './categories';
+import { loadSubOverrides, saveSubOverrides, setSubOverridesSource, SUB_OVERRIDES_KEY } from './subcategories';
 import { merchantKey } from './merchant';
 import type { Transaction } from './types';
 import { persistJson } from './storage';
+import { undoable } from './undo.svelte';
+import type { EnvelopeMode, EnvelopeSetting } from './envelopeCarry';
 
 /** Shared runes store: budgets per category, selected month, overrides. */
 
 const BUDGETS_KEY = 'budget:budgets';
+/** Carry mode per envelope (rolling / pot, with the month it started); absent = monthly. */
+export const ENVELOPE_MODES_KEY = 'budget:envelope-modes';
 
 const canStore = typeof localStorage !== 'undefined';
 
@@ -36,14 +40,41 @@ function loadBudgets(): Partial<Record<CategoryId, number>> {
 	return { ...DEFAULT_BUDGETS };
 }
 
+/** Stored carry modes; anything invalid is dropped (an envelope is monthly by default). */
+function loadEnvelopeModes(): Partial<Record<CategoryId, EnvelopeSetting>> {
+	if (!canStore) return {};
+	try {
+		const raw = localStorage.getItem(ENVELOPE_MODES_KEY);
+		const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+		const out: Partial<Record<CategoryId, EnvelopeSetting>> = {};
+		for (const [id, v] of Object.entries(parsed)) {
+			const s = v as Partial<EnvelopeSetting> | null;
+			if (s && (s.mode === 'rolling' || s.mode === 'pot') && typeof s.since === 'string' && /^\d{4}-\d{2}$/.test(s.since)) out[id as CategoryId] = { mode: s.mode, since: s.since };
+		}
+		return out;
+	} catch {
+		return {};
+	}
+}
+
 /** Global reactive state (Svelte 5 runes). */
 export const budgetState = $state({
 	budgets: loadBudgets(),
+	envelopeModes: loadEnvelopeModes(),
 	overrides: loadOverrides(),
 	/** Manual subcategory overrides (per operation / per merchant). */
 	subOverrides: loadSubOverrides(),
 	/** Selected month as "YYYY-MM" (Budget page). */
 	selectedMonth: ''
+});
+
+undoable(BUDGETS_KEY, () => (budgetState.budgets = loadBudgets()));
+undoable(ENVELOPE_MODES_KEY, () => (budgetState.envelopeModes = loadEnvelopeModes()));
+undoable(OVERRIDES_KEY, () => (budgetState.overrides = loadOverrides()));
+undoable(SUB_OVERRIDES_KEY, () => {
+	budgetState.subOverrides = loadSubOverrides();
+	setSubOverridesSource(budgetState.subOverrides);
+	budgetState.overrides = { ...budgetState.overrides };
 });
 
 /** Sets (or removes when amount ≤ 0) a category budget, persisted. */
@@ -54,6 +85,18 @@ export function setBudget(categoryId: CategoryId, amount: number): void {
 		delete budgetState.budgets[categoryId];
 	}
 	if (canStore) persistJson(BUDGETS_KEY, budgetState.budgets);
+}
+
+/**
+ * Carry mode of an envelope: `monthly` removes the setting, `rolling` / `pot` start from `since`
+ * (the month shown when chosen). Past months are never rewritten: the carry is computed from them.
+ */
+export function setEnvelopeMode(categoryId: CategoryId, mode: EnvelopeMode, since: string): void {
+	const next = { ...budgetState.envelopeModes };
+	if (mode === 'monthly') delete next[categoryId];
+	else next[categoryId] = { mode, since };
+	budgetState.envelopeModes = next;
+	if (canStore) persistJson(ENVELOPE_MODES_KEY, next);
 }
 
 /** Manual category override for a transaction (txKey key). */
@@ -106,6 +149,22 @@ export function setSubOverride(tx: Transaction, subId: string | null, scope: 'tx
 		byTx[key] = subId;
 	}
 	budgetState.subOverrides = { byTx, byMerchant };
+	saveSubOverrides(budgetState.subOverrides);
+	setSubOverridesSource(budgetState.subOverrides);
+	budgetState.overrides = { ...budgetState.overrides };
+}
+
+/** Per-operation subcategories set back to earlier values (undefined = none stored), one write. */
+export function patchTxSubOverrides(patch: Record<string, string | null | undefined>): void {
+	const keys = Object.keys(patch);
+	if (!keys.length) return;
+	const byTx = { ...budgetState.subOverrides.byTx };
+	for (const k of keys) {
+		const v = patch[k];
+		if (v === undefined) delete byTx[k];
+		else byTx[k] = v;
+	}
+	budgetState.subOverrides = { ...budgetState.subOverrides, byTx };
 	saveSubOverrides(budgetState.subOverrides);
 	setSubOverridesSource(budgetState.subOverrides);
 	budgetState.overrides = { ...budgetState.overrides };

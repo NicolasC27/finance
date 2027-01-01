@@ -2,6 +2,7 @@ import type { CategoryId, Transaction } from './types';
 import { signedAmount } from './data';
 import { formatEUR } from './format';
 import { addMonths } from './schedule';
+import { NON_BANK_ACCOUNTS } from './scope';
 
 /**
  * Quick expense entry (pure, testable): a sentence typed when the money is spent (« leboncoin
@@ -311,10 +312,22 @@ export interface QuickMatch {
 }
 
 /**
- * Pairs quick entries with imported bank operations: same direction and amount to the cent, bank
- * date from 3 days before to 10 days after the entry (card payments are booked later). A similar
- * label wins; without one, a single candidate is still taken. Each operation is used once, and an
- * entry the user split from its match (`keep`) is never paired again.
+ * Same account for the pairing. The fallback account 'cm' (a CSV without an account number, an
+ * entry typed before any account is known) may be any bank account, never Kraken or Natixis.
+ */
+function sameAccount(a: Transaction, b: Transaction): boolean {
+	const x = a.account ?? 'cm';
+	const y = b.account ?? 'cm';
+	if (x === y) return true;
+	if (NON_BANK_ACCOUNTS.has(x) || NON_BANK_ACCOUNTS.has(y)) return false;
+	return x === 'cm' || y === 'cm';
+}
+
+/**
+ * Pairs quick entries with imported bank operations: same account, direction and amount to the
+ * cent, bank date from 3 days before to 10 days after the entry (card payments are booked later). A
+ * similar label wins; without one, a single candidate is still taken. Each operation is used once,
+ * and an entry the user split from its match (`keep`) is never paired again.
  */
 export function matchQuickEntries(manual: readonly Transaction[], incoming: readonly Transaction[], keep: (tx: Transaction) => boolean = () => false): QuickMatch[] {
 	const used = new Set<number>();
@@ -326,7 +339,7 @@ export function matchQuickEntries(manual: readonly Transaction[], incoming: read
 		const candidates = incoming
 			.map((inc, j) => ({ inc, j }))
 			.filter(({ inc, j }) => {
-				if (used.has(j) || inc.source === 'manual' || inc.credit_debit_indicator !== tx.credit_debit_indicator) return false;
+				if (used.has(j) || inc.source === 'manual' || inc.credit_debit_indicator !== tx.credit_debit_indicator || !sameAccount(inc, tx)) return false;
 				if (Math.abs(Math.abs(signedAmount(inc)) - Math.abs(signedAmount(tx))) > 0.005) return false;
 				const d = (utc(inc.booking_date) - t) / DAY;
 				return d >= -3 && d <= 10;

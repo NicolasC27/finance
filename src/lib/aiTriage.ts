@@ -579,7 +579,7 @@ function opensSentence(text: string, words: readonly TextWord[], i: number): boo
  * ordinary words. Masking keeps what helps to sort (« cadeau de Noël pour … ») where dropping the
  * note would lose it.
  */
-function maskNote(text: string, privacy: PrivacyContext): string {
+export function maskNote(text: string, privacy: PrivacyContext): string {
 	const words = textWords(text);
 	const holder = holderMask(words.map((w) => w.form), privacy.holders);
 	const capital = words.map((w) => /^\p{Lu}/u.test(w.word) && !/\p{N}/u.test(w.word) && !knownWord(w.form, privacy));

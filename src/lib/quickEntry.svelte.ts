@@ -136,14 +136,15 @@ function keepEntry(tx: Transaction, categoryId: CategoryId, subId: string | null
 
 /** Adds entries with the chosen category and subcategory (stored only where they differ from the automatic ones), one write each. */
 function keepEntries(txs: readonly Transaction[], categoryId: CategoryId, subId: string | null): string[] {
-	const keys = addQuickEntries(txs);
+	const stored = addQuickEntries(txs);
+	const keys = stored.map((tx) => txKey(tx));
 	const mm = getMerchantCategoryMap();
 	const patch: Record<string, CategoryId> = {};
-	txs.forEach((tx, i) => {
+	stored.forEach((tx, i) => {
 		if (categoryId !== categorize(tx, budgetState.overrides, undefined, mm)) patch[keys[i]!] = categoryId;
 	});
 	if (Object.keys(patch).length) patchOverrides(patch);
-	setTxSubOverrides(txs.filter((tx) => subId !== subcategorize(tx, budgetState.overrides, undefined, mm)).map((tx) => ({ tx, subId })));
+	setTxSubOverrides(stored.filter((tx) => subId !== subcategorize(tx, budgetState.overrides, undefined, mm)).map((tx) => ({ tx, subId })));
 	return keys;
 }
 

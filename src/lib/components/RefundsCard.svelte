@@ -1,17 +1,20 @@
 <script lang="ts">
 	import { formatDate, formatEUR } from '$lib/format';
-	import { getRefundStatuses, getTotalOwed, refundsState, setClaimClosed, setDueDays } from '$lib/refunds.svelte';
+	import { getRefundStatuses, getTab, getTotalOwed, setClaimClosed } from '$lib/refunds.svelte';
+	import { isOpen } from '$lib/refunds';
+	import PeopleTab from './PeopleTab.svelte';
 	import { uiState } from '$lib/ui.svelte';
 	import { navigate } from '$lib/router.svelte';
 
 	/**
-	 * « À recevoir » (dashboard): refunds still expected — total owed, overdue ones first, each with
-	 * who pays and what already came back; one click closes a claim or opens its operation.
+	 * « À recevoir » (dashboard): refunds still expected — total owed, then the « Ardoise » (one line
+	 * per person, all their spends together), then the other claims (health, shops), overdue ones
+	 * first; one click closes a claim or opens its operation. The alert delay is set in the page's ⚙ panel.
 	 */
-	let { showSettings = true }: { showSettings?: boolean } = $props();
 
-	const open = $derived(getRefundStatuses().filter((s) => s.state !== 'refunded' && s.state !== 'closed').sort((a, b) => (a.state === 'overdue' ? 0 : 1) - (b.state === 'overdue' ? 0 : 1) || a.claim.date.localeCompare(b.claim.date)));
-	const overdue = $derived(open.filter((s) => s.state === 'overdue').length);
+	const people = $derived(new Set(getTab().flatMap((l) => l.claims.map((s) => s.claim.expenseKey))));
+	const open = $derived(getRefundStatuses().filter((s) => isOpen(s) && !people.has(s.claim.expenseKey)).sort((a, b) => (a.state === 'overdue' ? 0 : 1) - (b.state === 'overdue' ? 0 : 1) || a.claim.date.localeCompare(b.claim.date)));
+	const overdue = $derived(getRefundStatuses().filter((s) => s.state === 'overdue').length);
 	const total = $derived(getTotalOwed());
 
 	function show(date: string) {
@@ -24,10 +27,11 @@
 	<h2 class="label-xs">À recevoir</h2>
 	{#if overdue}<span class="chip chip-amber">{overdue} en retard</span>{/if}
 </div>
-{#if open.length === 0}
+{#if open.length === 0 && people.size === 0}
 	<p class="meta-xs mt-2">Aucun remboursement attendu. Les consultations sont suivies toutes seules ; pour une avance ou un retour : détail de l'opération › « À rembourser ».</p>
 {:else}
 	<p class="amount-md tabular mt-1.5">{formatEUR(total)}</p>
+	<div class="mt-2"><PeopleTab /></div>
 	<ul class="mt-2 divide-y divide-[var(--border-subtle)] text-[13px]">
 		{#each open.slice(0, 6) as s (s.claim.expenseKey)}
 			<li class="flex items-center gap-2 py-1.5">
@@ -39,11 +43,4 @@
 		{/each}
 	</ul>
 	{#if open.length > 6}<p class="meta-xs mt-1">et {open.length - 6} autre{open.length - 6 > 1 ? 's' : ''}</p>{/if}
-{/if}
-{#if showSettings}
-	<label class="meta-xs mt-2 flex items-center gap-1.5">
-		Alerte après
-		<input type="text" inputmode="numeric" class="input-surface tabular w-12 !px-1.5 !py-0.5 text-right text-xs" value={String(refundsState.dueDays)} aria-label="Jours avant l'alerte" onchange={(e) => setDueDays(Number((e.target as HTMLInputElement).value))} />
-		jours sans remboursement
-	</label>
 {/if}

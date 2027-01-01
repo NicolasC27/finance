@@ -9,6 +9,7 @@
 		value,
 		variation = undefined,
 		variationLabel = 'vs mois précédent',
+		variationDigits = 1,
 		favorableUp = true,
 		hint = '',
 		sparkline = undefined,
@@ -23,6 +24,8 @@
 		variation?: number;
 		/** Comparison base shown after the change ('vs août', 'vs le 3 sept.'). */
 		variationLabel?: string;
+		/** Decimals of the change (0 where a page rounds it to whole % elsewhere). */
+		variationDigits?: number;
 		/** true = an increase is favourable (teal), false = a decrease is favourable. */
 		favorableUp?: boolean;
 		hint?: string;
@@ -60,7 +63,7 @@
 				>
 					<span class="whitespace-nowrap">
 						<span aria-hidden="true">{variation >= 0 ? '▲' : '▼'}</span>
-						<span class="tabular">{formatPct(Math.abs(variation), 1)}</span>
+						<span class="tabular">{formatPct(Math.abs(variation), variationDigits)}</span>
 					</span>
 					<span class="text-secondary">{variationLabel}</span>
 				</p>

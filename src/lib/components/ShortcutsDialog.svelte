@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { uiState } from '$lib/ui.svelte';
 	import { modal } from '$lib/actions/modal';
+	import { monthKeysState } from '$lib/monthKeys.svelte';
+	import { keyLabel } from '$lib/monthKeys';
 
 	/**
 	 * Keyboard shortcuts cheat sheet: opened with '?', from the sidebar or the palette (Cmd/Ctrl+K →
@@ -18,7 +20,10 @@
 	const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 	const mod = isMac ? '⌘' : 'Ctrl';
 
-	const groups: { title: string; items: Shortcut[] }[] = [
+	const prevKey = $derived(keyLabel(monthKeysState.keys.prev));
+	const nextKey = $derived(keyLabel(monthKeysState.keys.next));
+
+	const groups: { title: string; items: Shortcut[] }[] = $derived([
 		{
 			title: 'Navigation',
 			items: [
@@ -26,7 +31,7 @@
 				{ keys: ['G', 'B'], label: 'Budget' },
 				{ keys: ['G', 'E'], label: 'Échéancier' },
 				{ keys: ['G', 'A'], label: 'Analyse' },
-				{ keys: ['G', 'I'], label: 'À trier' },
+				{ keys: ['G', 'I'], label: 'À traiter' },
 				{ keys: ['G', 'T'], label: 'Transactions' },
 				{ keys: ['G', 'P'], label: 'Patrimoine' },
 				{ keys: ['G', 'C'], label: 'Crypto' },
@@ -34,11 +39,17 @@
 				{ keys: ['G', 'J'], label: 'Analyse IA' },
 				{ keys: ['G', 'O'], label: 'Portage' },
 				{ keys: ['G', 'V'], label: 'Voiture' },
+				{ keys: ['G', 'N'], label: 'Énergie' },
+				{ keys: ['G', 'M'], label: 'Maison' },
 				{ keys: ['G', 'Y'], label: 'Historique des données' },
 				{ keys: ['G', 'W'], label: 'Simulateur' },
 				{ keys: ['G', 'F'], label: 'Impôt sur le revenu' },
+				{ keys: ['G', 'G'], label: 'Revenir à la page d’avant (sauf depuis À traiter)' },
 				{ keys: ['+'], label: 'Saisir une dépense' },
-				{ keys: ['0…9'], label: 'Saisir une dépense par son montant (sauf À trier)' },
+				{ keys: ['0…9'], label: 'Saisir une dépense par son montant (sauf À traiter)' },
+				{ keys: ['='], label: 'Calculatrice (dans un champ de montant : calcule puis écrit le résultat dans le champ)' },
+				{ keys: ['Alt ='], label: 'Calculatrice depuis un champ de texte' },
+				{ keys: ['Alt clic'], label: 'Envoyer un montant de la page à la calculatrice (texte surligné : somme des montants)' },
 				{ keys: ['H'], label: 'Mode discret : masquer / afficher les montants' }
 			]
 		},
@@ -54,12 +65,12 @@
 				{ keys: ['N'], label: 'Écrire une note' },
 				{ keys: ['X'], label: 'Cocher la ligne (lot ; Échap pour sortir)' },
 				{ keys: ['←', '→'], sep: 'ou', label: 'Page précédente / suivante' },
-				{ keys: ['←', '→'], sep: 'ou', label: 'Mois précédent / suivant (calendrier, par catégorie)' },
+				{ keys: [prevKey, nextKey], sep: 'ou', label: 'Mois précédent / suivant (calendrier, par catégorie)' },
 				{ keys: ['⇧ ←', '⇧ →'], sep: 'ou', label: 'Page précédente / suivante (par catégorie)' }
 			]
 		},
 		{
-			title: 'À trier',
+			title: 'À traiter',
 			items: [
 				{ keys: ['1', '…', '0'], label: 'Choisir la catégorie' },
 				{ keys: ['Entrée'], label: 'Passer' },
@@ -73,9 +84,11 @@
 			title: 'Général',
 			items: [
 				{ keys: [`${mod} K`, '/'], sep: 'ou', label: 'Palette de commandes' },
-				{ keys: [`${mod} ,`, 'S'], sep: 'ou', label: 'Réglages (S sauf sur « À trier »)' },
+				{ keys: [`${mod} ,`, 'S'], sep: 'ou', label: 'Réglages (S sauf sur « À traiter »)' },
 				{ keys: ['I'], label: 'Importer (ou déposer des fichiers n’importe où)' },
-				{ keys: ['[', ']'], sep: 'ou', label: 'Mois précédent / suivant (accueil, budget)' },
+				{ keys: [prevKey, nextKey], sep: 'ou', label: 'Mois précédent / suivant, sur chaque page qui a des mois (Réglages › Clavier)' },
+				{ keys: [`${mod} Z`], label: 'Annuler la dernière modification (catégorie, suppression, note…), sur toute page' },
+				{ keys: [`${mod} ⇧ Z`, `${mod} Y`], sep: 'ou', label: 'Refaire' },
 				{ keys: ['?'], label: 'Cet aide-mémoire' },
 				{ keys: ['Échap'], label: 'Fermer la palette, un dialogue, le détail' }
 			]
@@ -107,13 +120,13 @@
 				{ keys: ['⇧ ←', '⇧ →'], sep: 'ou', label: 'Ajuster de 50 €' }
 			]
 		}
-	];
+	]);
 
 	/** Three columns of close heights on desktop (the sheet must fit a laptop screen); two on tablets, one on phones. */
 	const byTitle = (t: string) => groups.find((g) => g.title === t)!;
 	const columns = [
 		[byTitle('Navigation'), byTitle('Dans la palette')],
-		[byTitle('Transactions (liste)'), byTitle('À trier'), byTitle('Budget')],
+		[byTitle('Transactions (liste)'), byTitle('À traiter'), byTitle('Budget')],
 		[byTitle('Général'), byTitle('Blocs (pages en tuiles)')]
 	];
 
@@ -173,7 +186,7 @@
 										<li class="flex items-center justify-between gap-3 py-[3px] text-[12.5px] leading-snug">
 											<span class="min-w-0 flex-1 text-secondary">{item.label}</span>
 											<span class="flex shrink-0 items-center gap-1">
-												{#each item.keys as key, i (key)}
+												{#each item.keys as key, i (i)}
 													{#if i > 0}<span class="meta-xs">{item.sep ?? 'puis'}</span>{/if}
 													<kbd class="kbd">{key}</kbd>
 												{/each}

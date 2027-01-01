@@ -13,8 +13,8 @@
 		overrides,
 		budgets,
 		monthKey,
+		prevKey = undefined,
 		cutoffDay = null,
-		projection = null,
 		showList = true,
 		showChart = true,
 		showReportLink = true,
@@ -24,10 +24,10 @@
 		overrides: Record<string, CategoryId>;
 		budgets: Partial<Record<CategoryId, number>>;
 		monthKey: string;
+		/** Previous period (a pay period has no calendar neighbour); the previous calendar month by default. */
+		prevKey?: string;
 		/** Current month: cutoff day (comparisons at the same day of the previous month). */
 		cutoffDay?: number | null;
-		/** End-of-month projection of the balance chart (current accounts). */
-		projection?: { balance: number; endIso: string } | null;
 		/** Analysis sentences (block element). */
 		showList?: boolean;
 		/** Mini chart: this month vs last month (block element). */
@@ -38,14 +38,15 @@
 		fill?: number | null;
 	} = $props();
 
-	const insights = $derived(buildInsights(transactions, overrides, budgets, monthKey, getMerchantCategoryMap(), { cutoffDay, projection }).slice(0, 3));
+	const prev = $derived(prevKey ?? shiftMonthKey(monthKey, -1));
+	const insights = $derived(buildInsights(transactions, overrides, budgets, monthKey, getMerchantCategoryMap(), { cutoffDay, prevKey: prev }).slice(0, 3));
 
 	// Cumulative series aligned on the day of the month (x = 1..31), current month truncated to today
 	const current = $derived.by(() => {
 		const full = dailyCumulativeExpenses(transactions, monthKey, overrides, getMerchantCategoryMap());
 		return cutoffDay ? full.slice(0, cutoffDay) : full;
 	});
-	const previous = $derived(dailyCumulativeExpenses(transactions, shiftMonthKey(monthKey, -1), overrides, getMerchantCategoryMap()));
+	const previous = $derived(dailyCumulativeExpenses(transactions, prev, overrides, getMerchantCategoryMap()));
 
 	/** Measured sizes: the chart is drawn at its real pixel size (text never scaled with the tile). */
 	let chartWidth = $state(0);
@@ -100,9 +101,6 @@
 							{#if insight.icon === 'trend'}
 								<path d="M3 17l5-6 4 4 6-8" />
 								<path d="M15 7h6v6" />
-							{:else if insight.icon === 'projection'}
-								<path d="M4 16l4-5 4 3 8-9" />
-								<path d="M4 20h16" opacity="0.5" />
 							{:else if insight.icon === 'budget'}
 								<circle cx="12" cy="12" r="8.5" />
 								<path d="M12 3.5a8.5 8.5 0 0 1 8.5 8.5" stroke-width="3.2" />

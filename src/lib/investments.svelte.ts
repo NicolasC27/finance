@@ -2,6 +2,7 @@ import { getAccountsView, getEmployeeSavingsTotal, getNatixisCashCounted, type A
 import { natixisState } from './natixisHoldings.svelte';
 import { regulatedRate, type Investment } from './realReturn';
 import { financeSettings } from './financeSettings.svelte';
+import { todayIso } from './rangeCalendar';
 
 /**
  * Savings placements and their nominal yield (reactive): current accounts (0 %), savings accounts
@@ -28,7 +29,7 @@ export function shortAccountName(a: Pick<AccountView, 'kind' | 'label' | 'last4'
 }
 
 const investments = $derived.by((): InvestmentView[] => {
-	const today = new Date().toISOString().slice(0, 10);
+	const today = todayIso();
 	const accounts = getAccountsView().filter((a) => a.balance > 0 && (a.kind === 'courant' || a.kind === 'livret'));
 	const currentAccountCount = accounts.filter((a) => a.kind === 'courant').length;
 	const out: InvestmentView[] = accounts.map((a) => {

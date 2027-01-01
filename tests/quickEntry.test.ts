@@ -66,6 +66,18 @@ test('rapprochement à l’import : montant, fenêtre de dates, libellé', () =>
 	assert.equal(isStale(manual[0]!, undefined), false);
 });
 
+test('rapprochement à l’import : même compte seulement (un CSV sans numéro vaut un compte Crédit Mutuel)', () => {
+	const entry = draftToTransaction({ label: 'restaurant', amount: 23.4, credit: false, date: '2026-10-02' }, 'cm-1');
+	const kraken: Transaction = { ...bank('2026-10-03', 23.4, 'Kraken retrait EUR'), account: 'kraken', source: 'kraken' };
+	const livret: Transaction = { ...bank('2026-10-03', 23.4, 'PAIEMENT CB RESTAURANT'), account: 'cm-2' };
+	assert.deepEqual(matchQuickEntries([entry], [kraken, livret]), [], 'autre compte : jamais');
+	const noNumber: Transaction = { ...bank('2026-10-03', 23.4, 'PAIEMENT CB RESTAURANT'), account: undefined };
+	assert.deepEqual(matchQuickEntries([entry], [kraken, noNumber]), [{ manual: 0, incoming: 1 }]);
+	const typedEarly = draftToTransaction({ label: 'restaurant', amount: 23.4, credit: false, date: '2026-10-02' }, 'cm');
+	const iban: Transaction = { ...bank('2026-10-03', 23.4, 'PAIEMENT CB RESTAURANT'), account: 'FR7600000000000000000000000', source: 'ofx' };
+	assert.deepEqual(matchQuickEntries([typedEarly], [kraken, iban]), [{ manual: 0, incoming: 1 }], 'entrée saisie avant de connaître les comptes');
+});
+
 test('apprentissage : mots du libellé, votes, suggestion, plafond', async () => {
 	const { learnQuick, suggestFromMemory, memoryWords } = await import('../src/lib/quickEntry');
 	assert.deepEqual(memoryWords('Leboncoin vinyles pour Léa 20'), ['leboncoin', 'vinyles', 'lea']);

@@ -8,9 +8,9 @@ import { signedAmount } from './data';
  * two different labels, hence two txKeys: addImported would add it twice.
  */
 
-/** « Standard statement » sources (OFX/QFX, QIF, CAMT). */
+/** « Standard statement » sources (OFX/QFX, QIF, CAMT) and the bank connection: labels of their own, guarded by date and amount. */
 export function isStatementSource(tx: Transaction): boolean {
-	return tx.source === 'ofx' || tx.source === 'qif' || tx.source === 'camt';
+	return tx.source === 'ofx' || tx.source === 'qif' || tx.source === 'camt' || tx.source === 'bank-api';
 }
 
 /**
@@ -33,7 +33,8 @@ function accountAlias(txs: readonly Transaction[]): (tx: Transaction) => string 
  * already known and only adds the surplus (two coffees on the same day in the
  * batch, one known → one added). STRICT duplicates (same txKey: re-imported
  * file) are left to addImported, which counts them as such; they take their
- * slot. Demo and Portage entries are excluded.
+ * slot. Demo, Portage and cash entries are excluded, and so are quick entries: the bank line must
+ * land to replace them.
  * `seulementSi` restricts the known movements (e.g. statements only, for a
  * CSV/XLSX import: the guard then never gets in the way of two CSV exports).
  */
@@ -42,7 +43,7 @@ export function skipKnownMovements(
 	incoming: Transaction[],
 	options: { seulementSi?: (tx: Transaction) => boolean } = {}
 ): { kept: Transaction[]; skipped: number } {
-	const realTxs = existing.filter((tx) => tx.source && tx.source !== 'demo' && tx.source !== 'portage' && (!options.seulementSi || options.seulementSi(tx)));
+	const realTxs = existing.filter((tx) => tx.source && tx.source !== 'demo' && tx.source !== 'portage' && tx.source !== 'cash' && tx.source !== 'manual' && (!options.seulementSi || options.seulementSi(tx)));
 	const accountOf = accountAlias([...realTxs, ...incoming]);
 	const slotOf = (tx: Transaction): string | null => (tx.booking_date ? `${accountOf(tx)}|${tx.booking_date}|${Math.round(signedAmount(tx) * 100)}` : null);
 	const known = new Map<string, number>();

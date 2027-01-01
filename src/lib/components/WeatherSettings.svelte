@@ -4,7 +4,7 @@
 	import { describeFailure } from '$lib/localApi';
 
 	/**
-	 * Réglages › Météo: the town whose weather the home page shows. A name typed here is looked up
+	 * Réglages › Connexions › Météo: the town whose weather the home page shows. A name typed here is looked up
 	 * through the local server (Open-Meteo geocoding), one of the places found is chosen,
 	 * « Retirer » forgets it and stops every call. Answers to an older search are ignored.
 	 */
@@ -65,22 +65,18 @@
 	$effect(() => () => cancelSearch());
 </script>
 
-<section class="mt-3 border-t pt-3" style="border-color: var(--border-subtle);" aria-labelledby="settings-weather">
-	<h3 id="settings-weather" class="label-plain mb-1">Météo</h3>
-	{#if weatherState.place}
-		<div class="flex items-center justify-between gap-3">
-			<span class="min-w-0 truncate">{placeLabel(weatherState.place)} <span class="meta-xs">· sur l'accueil, toutes les 30 min</span></span>
-			<button type="button" class="btn btn-secondary btn-sm shrink-0" onclick={() => setPlace(null)}>Retirer</button>
-		</div>
-		{#if weatherState.error}<p class="meta-xs mt-1" style="color: var(--amber);">Météo indisponible : {weatherState.error}{weatherState.weather ? ' — dernière lecture gardée' : ''}</p>{/if}
-	{:else}
-		<p class="meta-xs mb-1.5">Choisis ta ville pour voir sa météo en haut de l'accueil. Le nom tapé part au géocodeur d'Open-Meteo, puis seules les coordonnées de la ville choisie (sans compte), toujours depuis le serveur local.</p>
-	{/if}
+<div class="mt-1">
+	<div class="flex items-center gap-2 py-1">
+		<span class="h-[7px] w-[7px] shrink-0 rounded-full" style="background-color: {weatherState.place ? (weatherState.error ? 'var(--amber)' : 'var(--gain)') : 'var(--text-3)'};" aria-hidden="true"></span>
+		<span id="settings-weather" title="Météo en haut de l'accueil, toutes les 30 min — Open-Meteo reçoit le nom tapé puis les coordonnées seules, sans compte">Météo</span>
+		<span class="meta-xs min-w-0 flex-1 truncate" style={weatherState.error ? 'color: var(--amber);' : ''} title={weatherState.error ? `Météo indisponible : ${weatherState.error}${weatherState.weather ? ' — dernière lecture gardée' : ''}` : undefined}>{weatherState.place ? placeLabel(weatherState.place) : 'Aucune ville'}</span>
+		{#if weatherState.place}<button type="button" class="btn btn-secondary btn-sm shrink-0" onclick={() => setPlace(null)}>Retirer</button>{/if}
+	</div>
 	<input
 		type="search"
-		class="input-surface mt-2 w-full"
+		class="input-surface mt-1 w-full"
 		placeholder={weatherState.place ? 'Changer de ville…' : 'Nom de la ville…'}
-		aria-label="Ville de la météo"
+		aria-labelledby="settings-weather"
 		bind:this={input}
 		bind:value={query}
 		oninput={onInput}
@@ -99,4 +95,4 @@
 			{/each}
 		</ul>
 	{/if}
-</section>
+</div>

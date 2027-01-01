@@ -7,7 +7,8 @@ import { uiState } from '../ui.svelte';
  * - Tab / Shift+Tab loop inside the dialog (the background stays unreachable);
  * - focus returns to the original element on close;
  * - `uiState.dialogDepth` is incremented so page shortcuts stay quiet.
- * Only the most recent dialog (top of the stack) reacts to the keyboard.
+ * Only the most recent dialog (top of the stack) reacts to the keyboard, and never to a key typed
+ * inside a `[data-modal-free]` element (the floating calculator, usable over a dialog).
  */
 
 interface ModalOptions {
@@ -39,6 +40,7 @@ export function modal(node: HTMLElement, initial: ModalOptions = {}) {
 
 	function onKeydown(e: KeyboardEvent) {
 		if (stack[stack.length - 1] !== node) return;
+		if (e.target instanceof Element && e.target.closest('[data-modal-free]')) return;
 		if (e.key === 'Escape') {
 			if (!options.onEscape) return;
 			e.preventDefault();

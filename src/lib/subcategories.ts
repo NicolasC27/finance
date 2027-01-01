@@ -1,7 +1,7 @@
 import type { CategoryId, Transaction } from './types';
 import { normalizeHeader } from './csvCore';
 import { merchantKey, rawLabelKey } from './merchant';
-import { categorize, naturalCategory, txKey, type CatRule, type MerchantCategoryMap } from './categories';
+import { categorize, loadCatRuleStore, naturalCategory, ruleFor, txKey, type CatRule, type MerchantCategoryMap } from './categories';
 import { signedAmount, spendAmount } from './data';
 import { persistJson } from './storage';
 
@@ -13,7 +13,7 @@ import { persistJson } from './storage';
  */
 
 export { SUBCATEGORIES, SUB_MERCHANT_DICT, getSubcategory, subcategoriesFor, type Subcategory } from './subDict';
-import { SUB_BY_ID, TOTAL_TOKENS, subMerchantDictFor } from './subDict';
+import { CESU_LABEL, SUB_BY_ID, TOTAL_TOKENS, subMerchantDictFor } from './subDict';
 
 // ---------- 1. Explicit bank subcategories (SPEC §2.1) ----------
 
@@ -35,9 +35,12 @@ const BANK_SUB_MAP: Record<string, string> = {
 	'remise de cheque': 'cheques-virements',
 	cheques: 'cheques-virements',
 	'virements internes': 'cheques-virements',
+	gaz: 'gaz',
+	electricite: 'electricite-gaz',
 	loyer: 'loyer-charges',
 	charges: 'loyer-charges',
-	'loyer charges': 'loyer-charges'
+	'loyer charges': 'loyer-charges',
+	'salaire prime': 'salaire'
 };
 
 /** Card payment: never a loan instalment (the bank files car parks under 'Achat / crédit / leasing'). */
@@ -80,12 +83,29 @@ function bankSubcategoryFor(tx: Transaction): string | undefined {
  * reflects exactly the displayed category.
  */
 /**
- * External hook: subcategory known elsewhere (items of a matched Amazon order…). Returns
- * undefined to let the engine decide.
+ * External hooks by name: subcategory known elsewhere (items of a matched Amazon order, the gas
+ * contract of an energy supplier…). Each returns undefined to let the next one, then the engine,
+ * decide; the first answer wins, in registration order.
  */
-let subcategoryHook: ((tx: Transaction) => string | null | undefined) | null = null;
-export function setSubcategoryHook(fn: ((tx: Transaction) => string | null | undefined) | null): void {
-	subcategoryHook = fn;
+type SubcategoryHook = (tx: Transaction) => string | null | undefined;
+const subcategoryHooks = new Map<string, SubcategoryHook>();
+/** Hooks that only speak after the user's learned rules (a guess must never beat a choice). */
+const lateHooks = new Map<string, SubcategoryHook>();
+export function setSubcategoryHook(name: string, fn: SubcategoryHook | null, phase: 'first' | 'afterRules' = 'first'): void {
+	subcategoryHooks.delete(name);
+	lateHooks.delete(name);
+	if (fn) (phase === 'first' ? subcategoryHooks : lateHooks).set(name, fn);
+}
+
+/** First subcategory one of `hooks` gives that belongs to `resolved`; undefined when they leave it to the engine. */
+function askHooks(hooks: Map<string, SubcategoryHook>, tx: Transaction, resolved: () => CategoryId): string | null | undefined {
+	for (const hook of hooks.values()) {
+		const hooked = hook(tx);
+		if (hooked === undefined) continue;
+		if (hooked === null) return null;
+		return SUB_BY_ID.get(hooked)?.categoryId === resolved() ? hooked : undefined;
+	}
+	return undefined;
 }
 
 /**
@@ -142,16 +162,16 @@ export function subcategorize(
 		if (s && s.categoryId === categorize(tx, overrides, rules, merchantMap)) return tx.virtual_subcategory;
 	}
 
-	if (subcategoryHook) {
-		const hooked = subcategoryHook(tx);
-		if (hooked !== undefined) {
-			if (hooked === null) return null;
-			const s = SUB_BY_ID.get(hooked);
-			if (s && s.categoryId === categorize(tx, overrides, rules, merchantMap)) return hooked;
-		}
-	}
+	const early = askHooks(subcategoryHooks, tx, () => categorize(tx, overrides, rules, merchantMap));
+	if (early !== undefined) return early;
 
 	const resolved = categorize(tx, overrides, rules, merchantMap);
+	if (!overrides?.[key0]) {
+		const ruled = ruleFor(tx, rules ?? loadCatRuleStore().rules);
+		if (ruled?.subId && ruled.categoryId === resolved && SUB_BY_ID.get(ruled.subId)?.categoryId === resolved) return ruled.subId;
+	}
+	const late = askHooks(lateHooks, tx, () => resolved);
+	if (late !== undefined) return late;
 	const key = merchantKey(tx.remittance_information);
 	const rawKey = rawLabelKey(tx.remittance_information);
 	const match = subMerchantDictFor(key, rawKey);
@@ -162,6 +182,7 @@ export function subcategorize(
 	const raw = tx.remittance_information.join(' ').toUpperCase();
 	if (/^ECH(EANCE)?\s+PRET\b/.test(raw)) return resolved === 'autre' ? 'credits' : resolved === 'voiture' ? 'credit-auto' : null;
 	if (/^REM(ISE)?\s+CHQ\b|^REMISE\s+CHEQUE\b/.test(raw)) return resolved === 'revenus' ? 'cheques-recus' : null;
+	if (resolved === 'logement' && CESU_LABEL.test(raw)) return 'menage-domicile';
 	if (resolved === 'vacances' && SUB_BY_ID.get(match?.subId ?? '')?.categoryId !== 'vacances') {
 		const natural = naturalCategory(tx, merchantMap);
 		if (natural === 'alimentation' || natural === 'loisirs' || natural === 'transport') return `vac-${natural}`;

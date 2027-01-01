@@ -3,6 +3,7 @@
 	import {
 		FIELD_LABELS,
 		findPresetInRows,
+		groupRowErrors,
 		guessMapping,
 		headerSignature,
 		loadPreset,
@@ -135,6 +136,7 @@
 	});
 
 	const invalidMessage = $derived(mappingError(mapping));
+	const rowErrors = $derived(groupRowErrors(liveResult.errors));
 	/** Several 'Libellé' columns: concatenated in order (flagged under the preview). */
 	const labelColumns = $derived(mapping.filter((f) => f === 'label').length);
 
@@ -306,19 +308,19 @@
 
 			<!-- Live preview: first 5 parsed operations -->
 			<div class="mt-4">
-				<p class="label-plain mb-1.5">Aperçu</p>
+				<p class="label-plain mb-1.5">Opérations qui seront importées{liveResult.transactions.length ? ` (${liveResult.transactions.length})` : ''}</p>
 				{#if invalidMessage}
 					<p class="text-xs" style="color: var(--amber);">{invalidMessage}</p>
 				{:else if liveResult.transactions.length === 0}
 					<p class="text-xs text-secondary">Aucune opération lisible avec ce mapping.</p>
 				{:else}
-					<ul class="divide-y text-sm" style="border-color: var(--border-subtle);">
-						{#each liveResult.transactions.slice(0, 5) as tx, i (i)}
+					<ul class="max-h-64 divide-y overflow-y-auto text-sm" style="border-color: var(--border-subtle);" aria-label="Opérations qui seront importées">
+						{#each liveResult.transactions as tx, i (i)}
 							{@const amount = previewAmount(tx)}
 							<li class="flex items-baseline gap-3 py-1.5" style="border-color: var(--border-subtle);">
 								<span class="tabular w-24 shrink-0 text-secondary">{tx.booking_date ? formatDate(tx.booking_date) : '—'}</span>
 								<span class="min-w-0 flex-1 truncate">{truncateLabel(tx.remittance_information[0] ?? '', 48)}</span>
-								<span class="tabular shrink-0 font-medium {amount >= 0 ? 'text-accent' : 'text-debit'}">
+								<span class="tabular shrink-0 font-medium {amount >= 0 ? 'text-gain' : 'text-debit'}">
 									{amount >= 0 ? '+' : '−'}{formatEUR(Math.abs(amount))}
 								</span>
 							</li>
@@ -330,19 +332,25 @@
 				{/if}
 				{#if !invalidMessage && (liveResult.ignored > 0 || (liveResult.blank ?? 0) > 0)}
 					<p class="meta-xs mt-1.5">
-						{#if liveResult.ignored > 0}{liveResult.ignored} ligne{liveResult.ignored > 1 ? 's' : ''} illisible{liveResult.ignored > 1 ? 's' : ''} non importée{liveResult.ignored > 1 ? 's' : ''}{/if}{#if liveResult.ignored > 0 && (liveResult.blank ?? 0) > 0}&nbsp;·{' '}{/if}{#if (liveResult.blank ?? 0) > 0}{liveResult.blank} ligne{(liveResult.blank ?? 0) > 1 ? 's' : ''} vide{(liveResult.blank ?? 0) > 1 ? 's' : ''}{/if}
+						{#if liveResult.ignored > 0}{liveResult.ignored} ligne{liveResult.ignored > 1 ? 's' : ''} du fichier non importée{liveResult.ignored > 1 ? 's' : ''}, détail ci-dessous{/if}{#if liveResult.ignored > 0 && (liveResult.blank ?? 0) > 0}&nbsp;·{' '}{/if}{#if (liveResult.blank ?? 0) > 0}{liveResult.blank} ligne{(liveResult.blank ?? 0) > 1 ? 's' : ''} vide{(liveResult.blank ?? 0) > 1 ? 's' : ''}{/if}
 					</p>
 				{/if}
-				<!-- Errors BEFORE import: the first 3, to fix the mapping or the date format -->
+				<!-- Every refused row BEFORE import, by reason, with what the row holds: to fix the mapping or the date format -->
 				{#if !invalidMessage && liveResult.errors.length > 0}
-					<ul class="mt-1.5 space-y-0.5 text-xs" style="color: var(--amber);">
-						{#each liveResult.errors.slice(0, 3) as err, i (i)}
-							<li>{err}</li>
+					<div class="mt-1.5 max-h-56 space-y-2 overflow-y-auto" aria-label="Lignes non importées">
+						{#each rowErrors.groups as g (g.reason)}
+							<section>
+								<p class="text-xs" style="color: var(--amber);">{g.reason} : {g.lines.length} ligne{g.lines.length > 1 ? 's' : ''}{g.reason === 'Libellé manquant' ? '. La colonne choisie comme Libellé est vide sur ces lignes.' : ''}</p>
+								<ul class="mt-0.5">
+									{#each g.lines as line (line)}
+										{@const content = (rows[line - 1] ?? []).filter((c) => c.trim()).join(' · ')}
+										<li class="meta-xs flex gap-2"><span class="tabular w-14 shrink-0">Ligne {line}</span><span class="min-w-0 truncate" title={content}>{content}</span></li>
+									{/each}
+								</ul>
+							</section>
 						{/each}
-						{#if liveResult.errors.length > 3}
-							<li class="meta-xs">… et {liveResult.errors.length - 3} autre{liveResult.errors.length - 3 > 1 ? 's' : ''}</li>
-						{/if}
-					</ul>
+						{#each rowErrors.other as err, i (i)}<p class="text-xs" style="color: var(--amber);">{err}</p>{/each}
+					</div>
 				{/if}
 			</div>
 		</div>

@@ -1,11 +1,12 @@
 <script module lang="ts">
+	import { toCss } from '$lib/zoom';
 	import type { BlockElement, BlockShow } from '$lib/layoutModel';
 
 	/** Optional parts of the card, hideable from its Patrimoine block. */
 	export const PROJECTION_ELEMENTS: BlockElement[] = [
 		{ id: 'horizon', label: "Choix de l'horizon (5, 10, 20 ans)" },
 		{ id: 'hypotheses', label: 'Hypothèses (épargne, rendement)' },
-		{ id: 'courbe', label: 'Courbe' },
+		{ id: 'courbe', label: 'Courbe', default: false },
 		{ id: 'resultat', label: 'Montant projeté' },
 		{ id: 'objectifs', label: 'Objectif et objectifs d’épargne' }
 	];
@@ -19,7 +20,7 @@
 	const formatEUR = formatEURCompact;
 	import { LONG_TERM_INFLATION } from '$lib/inflation';
 	import { monthsToReach, projectNetWorth } from '$lib/realReturn';
-	import { getAutoRealRate, getBudgetAverages, getLoanPrincipal } from '$lib/projectionBase.svelte';
+	import { getAutoRealRate, getBudgetAverages, getLoanPrincipal, getProjectionInputs, PROJECTION_SPREAD as SPREAD } from '$lib/projectionBase.svelte';
 	import { chartHeight } from '$lib/tileGrid';
 	import { financeSettings, setProjectionSetting } from '$lib/financeSettings.svelte';
 
@@ -38,7 +39,6 @@
 
 	const SHORT_MONTHS = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
 	const now = new Date();
-	const SPREAD = 2;
 
 	const budgetSavings = $derived(getBudgetAverages().net);
 	const loanPrincipal = $derived(getLoanPrincipal());
@@ -46,9 +46,10 @@
 	const autoRealRate = $derived(getAutoRealRate());
 
 	const start = $derived(getNetWorth());
-	const savings = $derived(financeSettings.projection.epargne ?? autoSavings);
-	const realRate = $derived(financeSettings.projection.reel ?? autoRealRate);
-	const years = $derived(financeSettings.projection.annees ?? 10);
+	const inputs = $derived(getProjectionInputs());
+	const savings = $derived(inputs.savings);
+	const realRate = $derived(inputs.realRate);
+	const years = $derived(inputs.years);
 	const target = $derived(financeSettings.projection.cible ?? null);
 
 	const central = $derived(projectNetWorth({ depart: start, epargneMois: savings, reel: realRate }, years * 12));
@@ -119,7 +120,7 @@
 	function onMove(e: MouseEvent) {
 		if (!geo) return;
 		const r = (e.currentTarget as SVGSVGElement).getBoundingClientRect();
-		const i = Math.round(((e.clientX - r.left - PAD.left) / (width - PAD.left - PAD.right)) * geo.n);
+		const i = Math.round(((toCss(e.clientX - r.left) - PAD.left) / (width - PAD.left - PAD.right)) * geo.n);
 		hover = Math.max(0, Math.min(geo.n, i));
 	}
 
@@ -153,12 +154,12 @@
 		<span class="meta-xs">En euros d'aujourd'hui · départ {formatEUR(start)}</span>
 		<label class="flex items-center gap-1">
 			épargne
-			<input type="text" inputmode="decimal" class="input-surface tabular w-16 !px-1.5 !py-0.5 text-right text-xs" value={String(savings)} aria-label="Épargne par mois (€)" title="Moyenne des 12 derniers mois ({formatEUR(budgetSavings)}){loanPrincipal ? ` + capital des crédits remboursé (${formatEUR(loanPrincipal)})` : ''} — modifiable, vide = calcul automatique" onchange={(e) => setSavings((e.target as HTMLInputElement).value)} />
+			<input type="text" inputmode="decimal" class="input-surface tabular w-16 !px-1.5 !py-0.5 text-right text-xs" value={String(savings)} aria-label="Épargne par mois (€)" title="Épargne moyenne des 12 derniers mois — {formatEUR(budgetSavings)}{loanPrincipal ? ` + ${formatEUR(loanPrincipal)} de capital remboursé` : ''} ; vide = calcul automatique" onchange={(e) => setSavings((e.target as HTMLInputElement).value)} />
 			€/mois
 		</label>
 		<label class="flex items-center gap-1">
 			rendement réel
-			<input type="text" inputmode="decimal" class="input-surface tabular w-12 !px-1.5 !py-0.5 text-right text-xs" value={String(realRate).replace('.', ',')} aria-label="Rendement réel supposé (% par an)" title="Rendement de tes placements actuels (crypto et comptes courants à 0 %) moins {LONG_TERM_INFLATION} % d'inflation de long terme — modifiable, vide = calcul automatique" onchange={(e) => setRealRate((e.target as HTMLInputElement).value)} />
+			<input type="text" inputmode="decimal" class="input-surface tabular w-12 !px-1.5 !py-0.5 text-right text-xs" value={String(realRate).replace('.', ',')} aria-label="Rendement réel supposé (% par an)" title="Rendement de tes placements moins l'inflation — {LONG_TERM_INFLATION} % d'inflation de long terme ; vide = calcul automatique" onchange={(e) => setRealRate((e.target as HTMLInputElement).value)} />
 			%/an
 		</label>
 		{#if financeSettings.projection.epargne !== undefined || financeSettings.projection.reel !== undefined}
@@ -235,7 +236,7 @@
 			{#each budgetGoals as o (o.g.id)}
 				<li>
 					<span style="color: var(--text);">{o.g.name}</span> ({formatEUR(o.g.targetAmount)}) :
-					{#if o.mois === null}pas atteint à ce rythme{:else}{dateIn(o.mois)} en y mettant toute ton épargne{#if o.avance !== null}, <span style="color: {o.avance ? 'var(--accent)' : 'var(--amber)'};">{o.avance ? 'avant' : 'après'} ta date cible</span>{/if}{/if}
+					{#if o.mois === null}pas atteint à ce rythme{:else}{dateIn(o.mois)} en y mettant toute ton épargne{#if o.avance !== null}, <span style="color: {o.avance ? 'var(--gain)' : 'var(--amber)'};">{o.avance ? 'avant' : 'après'} ta date cible</span>{/if}{/if}
 				</li>
 			{/each}
 		</ul>

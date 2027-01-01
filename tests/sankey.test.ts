@@ -254,3 +254,83 @@ test('layoutSankey: links as thick as their nodes, readable labels, everything i
 	assert.ok(caf.label.name.endsWith('…'), caf.label.name);
 	assert.ok(caf.label.name.length < 'Caf Prestations Familiales'.length);
 });
+
+/** Analyse › « Où va l'argent » (#240): the same Sankey over a period of months, savings in parts. */
+const october: Transaction[] = [
+	tx('VIR SEPA ACME CONSEIL SALAIRE OCTOBRE', '2026-10-28', 3200),
+	tx('PRLV SEPA LOYER FONCIA', '2026-10-03', -820),
+	tx('PAIEMENT CB 0410 PARIS CARREFOUR CITY', '2026-10-05', -120),
+	tx('VIREMENT VERS LIVRET A', '2026-10-29', -300),
+	tx('VIREMENT DEPUIS LIVRET A', '2026-10-15', 100),
+	tx('VIR KRAKEN PAYWARD', '2026-10-20', -250)
+];
+const twoMonths = [...september, ...october];
+const r2 = (n: number) => Math.round(n * 100) / 100;
+
+test('buildSankeyFlows over a period: months summed, transfers out of the flows, the Rapport shape kept', () => {
+	const flows = buildSankeyFlows(twoMonths, ['2026-09', '2026-10'], catOf, subOf);
+	assert.ok(flows);
+	const t9 = monthTotals(twoMonths, '2026-09', catOf);
+	const t10 = monthTotals(twoMonths, '2026-10', catOf);
+	assert.deepEqual(flows.months, ['2026-09', '2026-10']);
+	assert.equal(flows.monthKey, '2026-09');
+	assert.equal(flows.income, r2(t9.income + t10.income));
+	assert.equal(flows.expenses, r2(t9.expenses + t10.expenses));
+	assert.equal(flows.net, r2(t9.net + t10.net));
+	assert.equal(sum(flows.left), sum(flows.right));
+	assert.equal(flows.right.find((n) => n.id === 'cat:logement')?.value, 1640, 'August rent stays out, both months in');
+	assert.ok(ids(flows.right).includes('epargne-nette'), 'without splitSavings the balance is one net savings node');
+	assert.ok(!ids(flows.right).includes('epargne') && !ids(flows.right).includes('investi'));
+	assert.equal(flows.right.find((n) => n.id === 'cat:logement')?.over, undefined, 'no budgets given: nothing marked over');
+});
+
+test('buildSankeyFlows with splitSavings: savings transfers, invested savings and the rest on the account, envelopes over budget marked', () => {
+	const flows = buildSankeyFlows(twoMonths, ['2026-09', '2026-10'], catOf, subOf, { splitSavings: true, invested: 250, budgets: { logement: 800, alimentation: 300 } });
+	assert.ok(flows);
+	assert.equal(sum(flows.left), sum(flows.right), 'Σ gauche = Σ droite');
+	const epargne = flows.right.find((n) => n.id === 'epargne');
+	assert.ok(epargne);
+	assert.equal(epargne.kind, 'savings');
+	assert.equal(epargne.value, 700, '500 + 300 to Livret A, 100 back');
+	assert.equal(epargne.count, 3);
+	assert.equal(epargne.categoryId, 'epargne');
+	assert.equal(r2(epargne.details.reduce((s, d) => s + d.value, 0)), 700, 'the detail explains the net value');
+	assert.ok(!epargne.details.some((d) => /kraken/i.test(d.label)), 'Kraken lines are not savings transfers');
+	const investi = flows.right.find((n) => n.id === 'investi');
+	assert.ok(investi);
+	assert.equal(investi.kind, 'invested');
+	assert.equal(investi.value, 250);
+	assert.equal(investi.search, 'kraken');
+	const reste = flows.right.find((n) => n.id === 'reste');
+	assert.ok(reste, 'what remains on the account');
+	assert.equal(reste.kind, 'savings');
+	assert.equal(r2(reste.value + epargne.value + investi.value), flows.net, 'the three parts add up to income − spending');
+	assert.ok(!ids(flows.right).includes('epargne-nette'));
+	assert.ok(!ids(flows.right).includes('cat:epargne'));
+	assert.equal(flows.right.find((n) => n.id === 'cat:logement')?.over, true, '1 640 € > 800 € × 2 months');
+	assert.equal(flows.right.find((n) => n.id === 'cat:alimentation')?.over, undefined, '208,50 € < 300 € × 2 months');
+});
+
+test('buildSankeyFlows with splitSavings: money taken back from savings comes in on the left', () => {
+	const flows = buildSankeyFlows([tx('VIR SEPA ACME CONSEIL SALAIRE OCTOBRE', '2026-10-28', 3200), tx('PRLV SEPA LOYER FONCIA', '2026-10-03', -820), tx('VIREMENT DEPUIS LIVRET A', '2026-10-15', 1000)], '2026-10', catOf, subOf, { splitSavings: true });
+	assert.ok(flows);
+	const repris = flows.left.find((n) => n.id === 'repris');
+	assert.ok(repris);
+	assert.equal(repris.kind, 'withdrawal');
+	assert.equal(repris.value, 1000);
+	assert.equal(repris.details[0]?.value, 1000, 'received amounts shown positive');
+	assert.equal(flows.right.find((n) => n.id === 'reste')?.value, 3380);
+	assert.equal(sum(flows.left), sum(flows.right));
+	assert.deepEqual(flows.months, ['2026-10']);
+});
+
+test('layoutSankey: a set height fills the tile, never under 200 px', () => {
+	const flows = buildSankeyFlows(twoMonths, ['2026-09', '2026-10'], catOf, subOf, { splitSavings: true, invested: 250 });
+	assert.ok(flows);
+	assert.equal(layoutSankey(flows, { width: 500, height: 316 }).height, 316);
+	assert.equal(layoutSankey(flows, { width: 500, height: 120 }).height, 200);
+	const free = layoutSankey(flows, { width: 500 });
+	assert.ok(free.height >= 264 && free.height <= 340);
+	const tall = layoutSankey(flows, { width: 500, height: 316 });
+	for (const n of [...tall.nodes, tall.center]) assert.ok(n.y >= 0 && n.y + n.h <= 316.01, `${n.id} inside the frame`);
+});

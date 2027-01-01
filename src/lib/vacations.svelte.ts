@@ -1,9 +1,11 @@
-import type { Transaction } from './types';
+import { undoable } from './undo.svelte';
+import type { CategoryId, Transaction } from './types';
 import { setVacationPredicate, txKey } from './categories';
-import { budgetState, setOverride, clearOverride } from './budget.svelte';
-import { isExcluded } from './transfers.svelte';
+import { budgetState, setOverride, clearOverride, patchOverrides } from './budget.svelte';
+import { isExcludedBeforeShares } from './transfers.svelte';
 import { effectiveDate } from './vacationDate';
 import { persistJson } from './storage';
+import { onQuickEntryReplaced } from './store.svelte';
 
 export { effectiveDate } from './vacationDate';
 
@@ -65,6 +67,9 @@ export const vacationState = $state({
 	assignments: loadAssignments()
 });
 
+undoable(VACATIONS_KEY, () => (vacationState.periods = load()));
+undoable(ASSIGN_KEY, () => (vacationState.assignments = loadAssignments()));
+
 function persist(): void {
 	if (!canStore) return;
 	persistJson(VACATIONS_KEY, vacationState.periods);
@@ -98,19 +103,55 @@ export function updateVacation(id: string, patch: Partial<Pick<VacationPeriod, '
 	persist();
 }
 
-export function removeVacation(id: string): void {
+/**
+ * Removes a period and its manual assignments; operations attached by hand lose the Vacances
+ * category it forced. Returns what puts it all back (the « Annuler » of a toast).
+ */
+export function removeVacation(id: string): () => void {
+	const period = vacationState.periods.find((p) => p.id === id);
+	const assignments = { ...vacationState.assignments };
+	const overrides: Record<string, CategoryId> = {};
 	vacationState.periods = vacationState.periods.filter((p) => p.id !== id);
 	persist();
 	const next = { ...vacationState.assignments };
-	for (const k of Object.keys(next)) if (next[k] === id) delete next[k];
+	const cleared: Record<string, null> = {};
+	for (const k of Object.keys(next)) {
+		if (next[k] !== id) continue;
+		delete next[k];
+		if (budgetState.overrides[k] === 'vacances') {
+			cleared[k] = null;
+			overrides[k] = 'vacances';
+		}
+	}
 	vacationState.assignments = next;
 	persistAssignments();
+	if (Object.keys(cleared).length) patchOverrides(cleared);
+	return () => {
+		if (!period || vacationState.periods.some((p) => p.id === id)) return;
+		vacationState.periods = [...vacationState.periods, period].sort((x, y) => x.start.localeCompare(y.start));
+		persist();
+		vacationState.assignments = { ...vacationState.assignments, ...Object.fromEntries(Object.entries(assignments).filter(([, v]) => v === id)) };
+		persistAssignments();
+		if (Object.keys(overrides).length) patchOverrides(overrides);
+	};
 }
 
 function persistAssignments(): void {
 	if (!canStore) return;
 	persistJson(ASSIGN_KEY, vacationState.assignments);
 }
+
+/** A manual assignment follows its operation when the key changes (quick entry replaced at import, or back on undo). */
+function moveAssignment(from: string, to: string): boolean {
+	if (from === to || !(from in vacationState.assignments) || to in vacationState.assignments) return false;
+	const next = { ...vacationState.assignments };
+	next[to] = next[from]!;
+	delete next[from];
+	vacationState.assignments = next;
+	persistAssignments();
+	return true;
+}
+onQuickEntryReplaced(moveAssignment);
 
 /** Manually assigned period (if it still exists), else null. */
 export function assignedVacation(tx: Transaction): VacationPeriod | null {
@@ -159,7 +200,7 @@ export function vacationFor(tx: Transaction): VacationPeriod | null {
 }
 
 export function isDuringVacation(tx: Transaction): boolean {
-	if (isExcluded(txKey(tx))) return false;
+	if (isExcludedBeforeShares(txKey(tx))) return false;
 	if (isDetached(tx)) return false;
 	return vacationFor(tx) !== null;
 }

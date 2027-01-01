@@ -1,3 +1,4 @@
+import type { TimelineDay } from './wealthTimeline';
 import { restorePoint } from './history.svelte';
 import type { Transaction } from './types';
 import { getTransactions } from './store.svelte';
@@ -5,7 +6,7 @@ import { isPending, signedAmount, cumulativeBalance, type BalancePoint } from '.
 import { isBankTx } from './scope';
 import { computeAccounts, isImplicitDemo, type AccountView } from './accountBalances';
 import { isFiat, toEur } from './fiat';
-import { closesAt, balancesAt, cryptoEurByDay, splitByAsset } from './cryptoValue';
+import { balancesAt, cryptoEurByDay, eachDay, portfolioValueByDay, splitByAsset } from './cryptoValue';
 import { formatDate } from './format';
 import { accountState } from './accounts.svelte';
 import { getLoanViews } from './loans.svelte';
@@ -14,9 +15,9 @@ import { krakenLedgerState, mergeKrakenLedger, ledgerNeedsFullResync, getLedgerE
 import { entryToTransaction, isInternalKrakenMovement } from './csvKraken';
 import { excludeKeys } from './transfers.svelte';
 import { txKey } from './categories';
-import { addImported } from './store.svelte';
+import { addImported, previewImport } from './store.svelte';
 import { assetPnl, computePerformance, TECHNICAL_ASSETS, type KrakenPerformance } from './krakenPerf';
-import { computeTaxReport, pfuRate } from './cryptoTax';
+import { computeTaxReport, pfuRate, type TaxReport } from './cryptoTax';
 import { hasTaxNotice, getTaxNotices } from './taxes.svelte';
 import { natixisState, getNatixisEstimate } from './natixisHoldings.svelte';
 import { walletState } from './wallet.svelte';
@@ -207,6 +208,22 @@ export function getCryptoTotal(): number {
 	return cryptoTotal;
 }
 
+/** Euros (and other fiat) held on Kraken, already inside getCryptoTotal. */
+export function getEurOnKraken(): number {
+	return eurOnKraken;
+}
+
+/**
+ * Day the ledger is known up to: its last row, or the end of the last API sync when later (a sync
+ * with nothing new still confirms the balances up to then). Empty without a ledger. Without live
+ * API balances, the positions are these balances.
+ */
+export function getLedgerAsOf(): string {
+	const { perf, lastSyncAt } = krakenLedgerState.ledger;
+	const synced = lastSyncAt ? dayKey(new Date(lastSyncAt)) : '';
+	return synced > perf.lastDate ? synced : perf.lastDate;
+}
+
 // ---------- Bank balances ----------
 
 /** Rounds to the cent (cumulative flows drift in floating point). */
@@ -311,10 +328,25 @@ export interface TaxProvisionDetail {
  * is imported for it. Deducted from the net worth. An imported but unpaid notice keeps its
  * amount due as a debt until the due date.
  */
+const cryptoTaxReport = $derived.by((): TaxReport | null => {
+	const entries = getLedgerEntries();
+	return entries.length ? computeTaxReport(entries, priceAtDate) : null;
+});
+
+/** Disposal report of the Kraken ledger (150 VH bis), shared by Patrimoine and the Impôt page; null without ledger. */
+export function getCryptoTaxReport(): TaxReport | null {
+	return cryptoTaxReport;
+}
+
+/** First day of the Kraken ledger: the account abroad exists since then (form 3916-bis). */
+export function getKrakenSince(): string | null {
+	return getLedgerEntries()[0]?.at.slice(0, 10) ?? null;
+}
+
 const taxProvision = $derived.by((): TaxProvisionDetail => {
 	const entries = getLedgerEntries();
 	if (entries.length === 0 && getTaxNotices().length === 0) return { total: 0, items: [], dueHint: '' };
-	const report = computeTaxReport(entries, priceAtDate);
+	const report = cryptoTaxReport ?? computeTaxReport(entries, priceAtDate);
 	const thisYear = new Date().getFullYear();
 	const today = dayKey(new Date());
 	const items: TaxProvisionDetail['items'] = [];
@@ -422,16 +454,19 @@ const ledgerHistoryByAsset = $derived(splitByAsset(krakenLedgerState.ledger.bala
  * long crypto curve lives on the Crypto page). Natixis is not a bank (scope.ts); its CSV flows
  * are a constant offset (only without a PDF statement, see natixisCash).
  */
+const bankPoints = $derived(cumulativeBalance(getTransactions().filter(isBankTx)));
+const cryptoOnBankDays = $derived(
+	cryptoEurByDay(
+		bankPoints.map((p) => p.iso),
+		{ snapshots: krakenState.snapshots, ledger: ledgerHistoryByAsset, ohlc: krakenState.ohlc, holdings: assets, isFiat, toEur }
+	)
+);
+
 const baseHistory = $derived.by((): BalancePoint[] => {
-	const bankTx = getTransactions().filter(isBankTx);
-	const bankPoints = cumulativeBalance(bankTx);
 	if (bankPoints.length === 0) return [];
 	const flowTotal = bankPoints[bankPoints.length - 1]!.balance;
 	const offset = Math.round((bankBalances.cm - flowTotal + natixisCash) * 100) / 100;
-	const crypto = cryptoEurByDay(
-		bankPoints.map((p) => p.iso),
-		{ snapshots: krakenState.snapshots, ledger: ledgerHistoryByAsset, ohlc: krakenState.ohlc, holdings: assets, isFiat, toEur }
-	);
+	const crypto = cryptoOnBankDays;
 	return bankPoints.map((p, k) => ({
 		date: p.date,
 		iso: p.iso,
@@ -471,6 +506,23 @@ export function getWealthHistory(): BalancePoint[] {
 	return history;
 }
 
+/** The history split into layers: crypto, employee savings and today's tax provision as dated, the bank is the rest, so they add up to the total every day. */
+const wealthLayers = $derived.by((): TimelineDay[] => {
+	const h = natixisState.holdings;
+	const today = dayKey(new Date());
+	const cryptoByDay = new Map(bankPoints.map((p, k) => [p.iso, cryptoOnBankDays[k]!]));
+	return history.map((p) => {
+		const crypto = p.iso === today ? cryptoTotal : (cryptoByDay.get(p.iso) ?? 0);
+		const savings = p.iso === today ? employeeSavingsTotal : h?.valuedAt && p.iso >= h.valuedAt ? h.total : 0;
+		const tax = p.iso === today ? -taxProvision.total : 0;
+		return { iso: p.iso, total: p.balance, crypto, savings, tax, bank: Math.round((p.balance - crypto - savings - tax) * 100) / 100 };
+	});
+});
+
+export function getWealthLayers(): TimelineDay[] {
+	return wealthLayers;
+}
+
 // ---------- Crypto portfolio value curve (ledger v14 §E.3) ----------
 
 export interface CryptoHistoryView {
@@ -482,32 +534,34 @@ export interface CryptoHistoryView {
 }
 
 /**
- * EUR value history of the crypto portfolio: balance of each asset per day (ledger) × OHLC
- * close of the day. Never blocking: without OHLC prices (offline…), HONEST fallback to the raw
- * balance curve of the main asset (largest last balance), labelled 'prices unavailable' in the UI.
+ * EUR value of the Kraken portfolio on every day from the first ledger row to today: ledger
+ * balance of each asset (euros included, like the headline) × the daily close, or the weekly close
+ * where the two years of daily candles do not reach (portfolioValueByDay). Days whose value is
+ * unknown are left out rather than drawn at 0; today's point is the headline value. Without any
+ * candle (offline…), HONEST fallback to the raw balance curve of the main asset (largest last
+ * balance), labelled 'prices unavailable' in the UI.
  */
 const cryptoHistory = $derived.by((): CryptoHistoryView => {
-	const hist = krakenLedgerState.ledger.balanceHistory.filter((p) => p.asset !== 'EUR');
+	const hist = krakenLedgerState.ledger.balanceHistory.filter((p) => !TECHNICAL_ASSETS.has(p.asset));
 	if (hist.length === 0) return { points: [], priced: false };
 	const byAsset = splitByAsset(hist);
-	const dates = [...new Set(hist.map((p) => p.date))].sort();
-	const hasOhlc = [...byAsset.keys()].some((s) => (krakenState.ohlc[s]?.length ?? 0) > 0);
+	const today = dayKey(new Date());
+	const days = eachDay(hist[0]!.date, today);
+	const hasOhlc = [...byAsset.keys()].some((s) => (krakenState.ohlc[s]?.length ?? 0) > 0 || (krakenState.ohlcWeekly[s]?.length ?? 0) > 0);
+	const point = (iso: string, balance: number): BalancePoint => ({ date: new Date(`${iso}T12:00:00`), iso, balance });
 
 	if (hasOhlc) {
-		const totals = new Array<number>(dates.length).fill(0);
-		for (const [s, series] of byAsset) {
-			const balances = balancesAt(series, dates);
-			const closes = closesAt(krakenState.ohlc[s] ?? [], dates);
-			for (let k = 0; k < dates.length; k++) if (balances[k]! > 0 && closes[k] !== null) totals[k] += balances[k]! * closes[k]!;
-		}
-		return { points: dates.map((iso, k) => ({ date: new Date(`${iso}T12:00:00`), iso, balance: Math.round(totals[k]! * 100) / 100 })), priced: true };
+		const values = portfolioValueByDay(days, { ledger: byAsset, daily: krakenState.ohlc, weekly: krakenState.ohlcWeekly, isFiat, toEur });
+		const points = days.flatMap((iso, k) => (values[k] === null ? [] : [point(iso, iso === today && cryptoTotal > 0 ? Math.round(cryptoTotal * 100) / 100 : values[k]!)]));
+		return { points, priced: true };
 	}
 
-	const lastBalance = (s: string) => series(s).at(-1)?.balance ?? 0;
-	const series = (s: string) => byAsset.get(s)!;
-	const top = [...byAsset.keys()].sort((a, b) => lastBalance(b) - lastBalance(a))[0]!;
-	const balances = balancesAt(series(top), dates);
-	return { points: dates.map((iso, k) => ({ date: new Date(`${iso}T12:00:00`), iso, balance: balances[k]! })), priced: false, fallbackAsset: top };
+	const crypto = [...byAsset.keys()].filter((s) => !isFiat(s));
+	if (crypto.length === 0) return { points: [], priced: false };
+	const lastBalance = (s: string) => byAsset.get(s)!.at(-1)?.balance ?? 0;
+	const top = crypto.sort((a, b) => lastBalance(b) - lastBalance(a))[0]!;
+	const balances = balancesAt(byAsset.get(top)!, days);
+	return { points: days.map((iso, k) => point(iso, balances[k]!)), priced: false, fallbackAsset: top };
 });
 
 export function getCryptoHistory(): CryptoHistoryView {
@@ -574,7 +628,8 @@ export async function refreshPrices(force = false): Promise<void> {
  * (account 'kraken'). Idempotent. Incremental once a full API sync has covered `sinceIso` (a
  * history from a partial CSV is not enough). Merged page by page, so an interruption only loses
  * the current page. Deposits, withdrawals, transfers and trades stay out of the budget (they are
- * counted in the balances).
+ * counted in the balances). A restore point is taken only before a page that adds operations: the
+ * automatic update (#473) reads the last days again every 30 minutes.
  */
 export async function syncLedgerFromApi(
 	sinceIso = '2011-01-01', // the whole account history (Kraken exists since 2011)
@@ -594,8 +649,9 @@ export async function syncLedgerFromApi(
 	const entries = await kraken.fetchLedgers(sinceUnix, onProgress, (page) => {
 		fresh += mergeKrakenLedger(page);
 		const txs = page.map(entryToTransaction).filter((t): t is Transaction => t !== null);
+		const unseen = txs.length > 0 ? previewImport(txs).fresh.length : 0;
+		if (unseen > 0) void restorePoint(`avant import API Kraken : ${unseen} opération${unseen > 1 ? 's' : ''}`);
 		if (txs.length > 0) {
-			void restorePoint(`avant import API Kraken : ${txs.length} opération${txs.length > 1 ? 's' : ''}`);
 			added += addImported(txs, { ignored: 0, errors: [], fileName: 'API Kraken', accounts: ['Kraken'] }).added;
 		}
 		const internalKeys = page.filter(isInternalKrakenMovement).map(entryToTransaction).filter((t): t is Transaction => t !== null).map(txKey);

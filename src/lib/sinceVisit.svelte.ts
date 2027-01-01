@@ -36,7 +36,7 @@ function currentData(now: Date): VisitData {
 			.map((tx) => ({ key: txKey(tx), date: tx.booking_date })),
 		spent: getSpentThisMonth(),
 		budgets: budgetState.budgets,
-		due: getSchedule(DUE_DAYS).map((i) => ({ id: i.id, label: i.label, date: i.date }))
+		due: getSchedule(DUE_DAYS).filter((i) => i.kind !== 'income').map((i) => ({ id: i.id, label: i.label, date: i.date }))
 	};
 }
 

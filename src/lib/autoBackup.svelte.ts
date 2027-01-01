@@ -51,8 +51,103 @@ export const autoBackupState = $state({
 	lastAt: 0,
 	error: '',
 	/** Encrypted file chosen for a restore: the dialog asks for the passphrase. */
-	pendingRestore: null as EncryptedBackupFile | null
+	pendingRestore: null as EncryptedBackupFile | null,
+	/** Cloud copy through rclone (#290): what the server reports. */
+	cloud: { installed: false, remotes: [] as string[], target: '', lastAt: '', error: '', busy: false, loaded: false }
 });
+
+/** The cloud copy follows the folder backup, at most every 15 minutes (immediately when asked). */
+const CLOUD_EVERY_MS = 15 * 60_000;
+let lastCloud = { at: 0, hash: '' };
+
+async function cloudCall<T>(path: string, init: RequestInit = {}): Promise<T> {
+	const res = await fetch(path, { ...init, headers: { 'x-budget-data': '1', ...(init.headers as Record<string, string> | undefined) }, cache: 'no-store' });
+	const body = (await res.json().catch(() => ({}))) as T & { error?: string[] };
+	if (!res.ok) throw new Error(body.error?.[0] ?? `HTTP ${res.status}`);
+	return body;
+}
+
+function applyCloud(v: { installed?: boolean; remotes?: string[]; settings?: { target?: string; lastAt?: string; lastError?: string } }): void {
+	const c = autoBackupState.cloud;
+	if (v.installed !== undefined) c.installed = v.installed;
+	if (v.remotes) c.remotes = v.remotes;
+	if (v.settings) {
+		c.target = v.settings.target ?? '';
+		c.lastAt = v.settings.lastAt ?? '';
+		c.error = v.settings.lastError ?? '';
+	}
+	c.loaded = true;
+}
+
+export async function loadCloudBackup(): Promise<void> {
+	try {
+		applyCloud(await cloudCall('/__backup/cloud'));
+	} catch (e) {
+		autoBackupState.cloud.error = e instanceof Error ? e.message : String(e);
+		autoBackupState.cloud.loaded = true;
+	}
+}
+
+export async function setCloudTarget(target: string | null): Promise<boolean> {
+	try {
+		applyCloud(await cloudCall('/__backup/cloud', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ target }) }));
+		lastCloud = { at: 0, hash: '' };
+		if (target) await writeNow(true, true);
+		return true;
+	} catch (e) {
+		autoBackupState.cloud.error = e instanceof Error ? e.message : String(e);
+		return false;
+	}
+}
+
+async function pushCloud(content: string, hash: string, now: boolean): Promise<void> {
+	const c = autoBackupState.cloud;
+	if (!c.target || c.busy) return;
+	if (!now && (hash === lastCloud.hash || Date.now() - lastCloud.at < CLOUD_EVERY_MS)) return;
+	c.busy = true;
+	try {
+		applyCloud(await cloudCall('/__backup/cloud/upload', { method: 'POST', headers: { 'content-type': 'application/json' }, body: content }));
+		lastCloud = { at: Date.now(), hash };
+	} catch (e) {
+		c.error = e instanceof Error ? e.message : String(e);
+	} finally {
+		c.busy = false;
+	}
+}
+
+export interface RestoreCheck {
+	ok: boolean;
+	exportedAt?: string;
+	operations?: number;
+	keys?: number;
+	passphrase?: boolean;
+	error?: string;
+}
+
+/**
+ * « Tester la restauration » (#295): the cloud copy is read back and decrypted with the stored key
+ * (and with the typed passphrase, when given); nothing is restored.
+ */
+export async function testCloudRestore(passphrase = ''): Promise<RestoreCheck> {
+	try {
+		const { content } = await cloudCall<{ content: string }>('/__backup/cloud/check', { method: 'POST' });
+		const file = JSON.parse(content) as EncryptedBackupFile;
+		const key = await kvGet<CryptoKey>('key');
+		if (!key) return { ok: false, error: 'Aucune clé enregistrée sur ce navigateur : active la sauvegarde chiffrée.' };
+		const backup = await decryptWithKey(file, key);
+		if ('error' in backup) return { ok: false, error: `Copie illisible avec la clé de ce navigateur : ${backup.error}` };
+		const out: RestoreCheck = { ok: true, exportedAt: file.exportedAt, operations: txCountOf(backup.data), keys: Object.keys(backup.data).length };
+		if (passphrase) out.passphrase = !('error' in (await decryptBackup(file, passphrase)));
+		return out;
+	} catch (e) {
+		return { ok: false, error: e instanceof Error ? e.message : String(e) };
+	}
+}
+
+/** « Envoyer maintenant »: a fresh encrypted backup written to the folder and the cloud. */
+export function pushCloudNow(): Promise<boolean> {
+	return writeNow(true, true);
+}
 
 // ---------- IndexedDB (folder handle + non-extractable key + salt) ----------
 
@@ -99,6 +194,8 @@ async function kvDel(key: string): Promise<void> {
 let timer: number | null = null;
 let listening = false;
 let lastHash = '';
+/** Last encrypted content written, sent to the cloud later when the 15-minute limit held it back. */
+let lastContent = '';
 
 async function hashOf(text: string): Promise<string> {
 	const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
@@ -161,7 +258,7 @@ async function existingTxCount(handle: DirHandle, key: CryptoKey): Promise<numbe
  * - Safeguard: an empty state never overwrites a backup that had operations;
  *   without metadata (older setup) the existing file is read back to know.
  */
-async function writeNow(force = false): Promise<boolean> {
+async function writeNow(force = false, cloudNow = false): Promise<boolean> {
 	if (!autoBackupState.enabled) return false;
 	const handle = await kvGet<DirHandle>('dir');
 	const key = await kvGet<CryptoKey>('key');
@@ -173,7 +270,10 @@ async function writeNow(force = false): Promise<boolean> {
 	const backup = collectBackup({ includeSecrets: true });
 	const serialized = JSON.stringify(backup.data);
 	const h = await hashOf(serialized);
-	if (!force && h === lastHash) return true;
+	if (!force && h === lastHash) {
+		if (lastContent && lastCloud.hash !== h) void pushCloud(lastContent, h, false);
+		return true;
+	}
 	const txCount = txCountOf(backup.data);
 	if (txCount === 0) {
 		const meta = await kvGet<WriteMeta>('meta');
@@ -191,8 +291,10 @@ async function writeNow(force = false): Promise<boolean> {
 		await pruneDaily(handle);
 		await kvSet('meta', { at: Date.now(), txCount } satisfies WriteMeta);
 		lastHash = h;
+		lastContent = content;
 		autoBackupState.lastAt = Date.now();
 		autoBackupState.error = '';
+		void pushCloud(content, h, cloudNow);
 		return true;
 	} catch (e) {
 		autoBackupState.error = e instanceof Error ? e.message : 'Écriture impossible';
@@ -224,6 +326,7 @@ export async function initAutoBackup(): Promise<void> {
 		autoBackupState.folderName = handle.name;
 		autoBackupState.permission = (await handle.queryPermission?.({ mode: 'readwrite' })) ?? 'granted';
 		startTimer();
+		void loadCloudBackup();
 		if (autoBackupState.permission === 'granted') void writeNow(true);
 	} catch (e) {
 		autoBackupState.error = e instanceof Error ? e.message : 'Initialisation impossible';

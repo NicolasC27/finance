@@ -132,6 +132,11 @@ export function parseKrakLines(pages: PdfLine[][]): KrakStatementResult {
 			}
 		}
 	}
+	return krakResult(month, activities, errors);
+}
+
+/** What a list of Krak activities gives, whatever file it was read from (PDF statement, CSV export). */
+export function krakResult(month: string, activities: KrakActivity[], errors: string[]): KrakStatementResult {
 	const stats = { payments: 0, refunds: 0, cashback: 0, other: 0 };
 	const totals = { spendEur: 0, refundEur: 0, cashbackEur: 0 };
 	const transactions: Transaction[] = [];

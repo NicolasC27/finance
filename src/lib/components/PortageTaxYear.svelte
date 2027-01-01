@@ -1,115 +1,144 @@
 <script lang="ts">
+	import HeadingMark from '$lib/components/HeadingMark.svelte';
 	import { formatEURCompact as formatEUR, formatMonth, formatPct } from '$lib/sensitiveFormat';
-	import { householdText, settlementText, YEAR_TOLERANCE, type PortageYearTax } from '$lib/portage';
+	import { householdText, settlementText, YEAR_TOLERANCE, type PortageTaxProvision, type PortageYearTax } from '$lib/portage';
+	import { setTaxSettings } from '$lib/incomeTax.svelte';
 
 	/**
-	 * The withholding year at a glance: one bar for the taxable income the estimate counts (salary
-	 * before the portage, benefits, portage received and projected until December, partner, other
-	 * income), one for the year's tax against what is withheld (so far, still to come at the
-	 * current rate, left to pay or refunded), then the rate that clears the months left and what it
-	 * changes each month. The bars are drawings; the legends under them carry every figure.
+	 * The withholding year in one tile: what is left to pay (or refunded) and when, the tax against
+	 * what is withheld (so far, still to come at the current rate, left to pay), the withheld rate
+	 * and the rate that clears the year. The income the estimate counts, the average rate the
+	 * provision aims at and the provisions month by month live in the tooltips; months without a
+	 * payslip are « estimé ». One alert at a time: what is left to pay stays in ink (hatched, still
+	 * to come) until `due`, and the rate to ask for takes the alert colour only when `act`.
 	 */
 	let {
 		year,
 		rate,
-		provisioned,
-		change
+		provisions,
+		target,
+		change,
+		due = false,
+		act = false
 	}: {
 		year: PortageYearTax;
+		/** Rate of the last payslip. */
 		rate: number;
-		provisioned: number;
+		/** The year's provisions in the budget (empty when switched off). */
+		provisions: PortageTaxProvision[];
+		/** Average rate the provision aims at, when known. */
+		target: number | undefined;
 		/** Rate change of the last payslip, when there was one. */
 		change: { from: number; to: number; month: string } | null;
+		/** The balance is being collected now (September to December of the next year). */
+		due?: boolean;
+		/** Changing the withholding rate is the page's one thing to do now. */
+		act?: boolean;
 	} = $props();
 
-	const income = $derived(
-		[
-			{ id: 'before', label: 'salaire avant le portage', amount: year.income.before },
-			{ id: 'benefits', label: 'chômage', amount: year.income.benefits },
-			{ id: 'portage', label: 'portage reçu', amount: year.income.portage },
-			{ id: 'projected', label: `portage projeté (${year.projectedMonths} mois)`, amount: year.income.projected },
-			{ id: 'partner', label: 'salaire du conjoint', amount: year.income.partner },
-			{ id: 'other', label: 'autres revenus', amount: year.income.other }
-		].filter((s) => s.amount > 0)
-	);
-	const total = $derived(income.reduce((s, x) => s + x.amount, 0));
 	const withheld = $derived(year.withheldSoFar + year.withheldToCome);
 	const toPay = $derived(Math.max(0, year.balance));
-	/** The tax bar spans the larger of the tax and what is withheld; past the tax mark, the excess is refunded. */
 	const span = $derived(Math.max(year.tax, withheld, 1));
 	const taxAt = $derived(Math.min(100, (year.tax / span) * 100));
 	const projectedBase = $derived(year.projectedMonths > 0 ? year.income.projected / year.projectedMonths : 0);
-	/** What the rate that clears the year changes on each month left (> 0 = more withheld). */
 	const monthlyChange = $derived(year.rateToAvoid !== null && projectedBase > 0 ? Math.round(((year.rateToAvoid - rate) / 100) * projectedBase) : 0);
-	const changeMonth = $derived(change ? formatMonth(change.month).toLowerCase() : '');
+	const provisioned = $derived(provisions.reduce((s, p) => s + p.montant, 0));
+	const status = $derived(year.balance > YEAR_TOLERANCE ? 'pay' : year.balance < -YEAR_TOLERANCE ? 'refund' : 'match');
+	const months = (n: number) => `${n} mois`;
+
+	const incomeTitle = $derived.by(() => {
+		const parts = [
+			[year.income.before, 'salaire avant le portage'],
+			[year.income.benefits, 'chômage'],
+			[year.income.portage, 'portage, fiches de paie'],
+			[year.income.estimated, `portage estimé (${months(year.estimatedMonths)} sans fiche de paie)`],
+			[year.income.projected, `portage projeté (${months(year.projectedMonths)})`],
+			[year.income.partner, 'salaire du conjoint'],
+			[year.income.other, 'autres revenus']
+		] as const;
+		const total = parts.reduce((s, [v]) => s + v, 0);
+		return [
+			`Impôt ${year.household.couple ? 'du foyer ' : ''}estimé ≈ ${formatEUR(year.tax)} — détail sur la page Impôt`,
+			`Revenu imposable ${formatEUR(total)} · foyer ${householdText(year.household)}`,
+			...parts.filter(([v]) => v > 0).map(([v, label]) => `${label} ${formatEUR(v)}`),
+			year.otherTax > 0 ? `Dont ≈ ${formatEUR(year.otherTax)} d’impôt sur tes autres revenus, hors provision` : '',
+			year.stoppedAt ? `Pas de fiche de paie après ${formatMonth(year.stoppedAt).toLowerCase()} : l’estimation s’arrête là` : '',
+			year.exactRules ? '' : `Barème ${year.year} pas encore dans l’app : estimation sur le plus proche`
+		]
+			.filter(Boolean)
+			.join('\n');
+	});
+	const withheldTitle = $derived(`Déjà prélevé · ${formatEUR(year.withheldSoFar)}${year.withheldEstimated > 0 ? `\nDont ${formatEUR(year.withheldEstimated)} estimé (${months(year.estimatedMonths)} sans fiche de paie)` : ''}`);
+	const toComeTitle = $derived(`À venir d’ici décembre · ${formatEUR(year.withheldToCome)}\nAu taux de ${formatPct(rate, 1)}${change ? ` (${formatPct(change.from, 1)} avant ${formatMonth(change.month).toLowerCase()})` : ''}`);
+	const rateTitle = $derived(
+		[
+			`Taux prélevé ${formatPct(rate, 1)}${year.rateToAvoid !== null ? ` → ${formatPct(year.rateToAvoid, 1)} pour solder l’année` : ''}`,
+			monthlyChange !== 0 ? `Soit ${monthlyChange > 0 ? '+' : '−'}${formatEUR(Math.abs(monthlyChange))} prélevés par mois sur les ${months(year.projectedMonths)} restants` : '',
+			change ? `Taux passé de ${formatPct(change.from, 1)} à ${formatPct(change.to, 1)} en ${formatMonth(change.month).toLowerCase()}` : '',
+			target !== undefined ? `Moyenne visée par la provision : ${formatPct(target, 1)}` : '',
+			'À changer sur impots.gouv.fr'
+		]
+			.filter(Boolean)
+			.join('\n')
+	);
+	const provisionTitle = $derived(['Mis de côté dans ton budget (dépense « Impôts »)', ...provisions.map((p) => `${formatMonth(p.mois)} ${formatEUR(p.montant)}`)].join('\n'));
 </script>
 
-<div class="tax-year">
-	<div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
-		<p class="text-[12px]"><span class="font-medium">Ton année {year.year}</span> <a href="/impot" class="meta-xs hover:underline" title="Foyer réglé sur la page Impôt">· foyer {householdText(year.household)}</a></p>
-		<p class="meta-xs tabular">revenu imposable {formatEUR(total)} · impôt {year.household.couple ? 'du foyer' : ''} estimé ≈ {formatEUR(year.tax)}</p>
-	</div>
+<div class="tax">
+	<a href="/impot" class="label-xs label-marked tax-link" title={incomeTitle} onclick={() => setTaxSettings({ year: year.year })}><HeadingMark kind="impot" />Impôt {year.year}</a>
+	<p class="tax-head">
+		<span class="font-medium" class:is-pay={status === 'pay' && due}>
+			{#if status === 'pay'}≈ {formatEUR(year.balance)} à payer {settlementText(year)}
+			{:else if status === 'refund'}≈ {formatEUR(-year.balance)} remboursés {settlementText(year)}
+			{:else}Ton taux colle à l’année{/if}
+		</span>
+		{#if provisioned > 0}<span class="meta-xs tabular" title={provisionTitle}>{formatEUR(provisioned)} mis de côté</span>{/if}
+	</p>
 
-	<div class="tax-bar mt-1.5" aria-hidden="true">
-		{#each income as s (s.id)}<i class="tax-seg is-{s.id}" style="flex-grow: {s.amount};" title="{s.label} · {formatEUR(s.amount)}"></i>{/each}
-	</div>
-	<ul class="tax-key" aria-label="Revenu imposable de l’année {year.year}">
-		{#each income as s (s.id)}<li><i class="tax-swatch is-{s.id}" aria-hidden="true"></i>{s.label} <span class="tabular text-[var(--text)]">{formatEUR(s.amount)}</span></li>{/each}
-	</ul>
-
-	<div class="tax-bar mt-2" aria-hidden="true">
-		{#if year.withheldSoFar > 0}<i class="tax-seg is-withheld" style="flex-grow: {year.withheldSoFar};" title="déjà prélevé · {formatEUR(year.withheldSoFar)}"></i>{/if}
-		{#if year.withheldToCome > 0}<i class="tax-seg is-tocome" style="flex-grow: {year.withheldToCome};" title="à venir d’ici décembre à {formatPct(rate, 1)} · {formatEUR(year.withheldToCome)}"></i>{/if}
-		{#if toPay > 0}<i class="tax-seg is-topay" style="flex-grow: {toPay};" title="reste à payer · {formatEUR(toPay)}"></i>{/if}
-		{#if year.balance < 0}<b class="tax-mark" style="left: {taxAt}%;" title="impôt estimé · {formatEUR(year.tax)}"></b>{/if}
+	<div class="tax-bar" aria-hidden="true">
+		{#if year.withheldSoFar > 0}<i class="tax-seg is-withheld" style="flex-grow: {year.withheldSoFar};" title={withheldTitle}></i>{/if}
+		{#if year.withheldToCome > 0}<i class="tax-seg is-tocome" style="flex-grow: {year.withheldToCome};" title={toComeTitle}></i>{/if}
+		{#if toPay > 0}<i class="tax-seg is-topay" class:is-due={due} style="flex-grow: {toPay};" title="Reste à payer {settlementText(year)} · {formatEUR(toPay)}"></i>{/if}
+		{#if year.balance < 0}<b class="tax-mark" style="left: {taxAt}%;" title="Impôt estimé · {formatEUR(year.tax)}"></b>{/if}
 	</div>
 	<ul class="tax-key" aria-label="Impôt de l’année {year.year} et prélèvements">
-		<li><i class="tax-swatch is-withheld" aria-hidden="true"></i>déjà prélevé <span class="tabular text-[var(--text)]">{formatEUR(year.withheldSoFar)}</span></li>
-		{#if year.withheldToCome > 0}
-			<li><i class="tax-swatch is-tocome" aria-hidden="true"></i>à venir à {formatPct(rate, 1)}{#if change} ({formatPct(change.from, 1)} avant {changeMonth}){/if} <span class="tabular text-[var(--text)]">{formatEUR(year.withheldToCome)}</span></li>
-		{/if}
-		{#if toPay > 0}
-			<li><i class="tax-swatch is-topay" aria-hidden="true"></i>reste à payer {settlementText(year)} <span class="tabular font-medium" style="color: var(--amber);">≈ {formatEUR(toPay)}</span></li>
-		{:else if year.balance < 0}
-			<li><b class="tax-swatch is-mark" aria-hidden="true"></b>remboursé {settlementText(year)} <span class="tabular text-[var(--text)]">≈ {formatEUR(-year.balance)}</span></li>
-		{/if}
-		{#if provisioned > 0}<li>mis de côté dans ton budget <span class="tabular text-[var(--text)]">{formatEUR(provisioned)}</span></li>{/if}
+		<li title={withheldTitle}><i class="tax-swatch is-withheld" aria-hidden="true"></i>prélevé <span class="tabular text-[var(--text)]">{formatEUR(year.withheldSoFar)}</span>{#if year.withheldEstimated > 0}<span class="tax-est">estimé</span>{/if}</li>
+		{#if year.withheldToCome > 0}<li title={toComeTitle}><i class="tax-swatch is-tocome" aria-hidden="true"></i>à venir <span class="tabular text-[var(--text)]">{formatEUR(year.withheldToCome)}</span></li>{/if}
+		{#if toPay > 0}<li title="Reste à payer {settlementText(year)}"><i class="tax-swatch is-topay" class:is-due={due} aria-hidden="true"></i>reste <span class="tabular text-[var(--text)]">≈ {formatEUR(toPay)}</span></li>
+		{:else if year.balance < 0}<li title="Impôt estimé · {formatEUR(year.tax)}"><b class="tax-swatch is-mark" aria-hidden="true"></b>impôt <span class="tabular text-[var(--text)]">≈ {formatEUR(year.tax)}</span></li>{/if}
 	</ul>
 
-	{#if year.projectedMonths > 0 && year.rateToAvoid !== null && Math.abs(year.balance) > YEAR_TOLERANCE}
-		<p class="mt-2 text-[12px]">
-			{#if year.rateToAvoid === 0}
-				Pour solder l’année : plus aucun prélèvement nécessaire d’ici décembre.
-			{:else}
-				Pour solder l’année : taux de <b class="tabular">{formatPct(year.rateToAvoid, 1)}</b> sur les {year.projectedMonths} mois restants au lieu de {formatPct(rate, 1)}{#if monthlyChange !== 0}<span class="text-secondary">, soit {monthlyChange > 0 ? '+' : '−'}{formatEUR(Math.abs(monthlyChange))} prélevés par mois</span>{/if}
-			{/if}
-			· <a href="https://www.impots.gouv.fr/accueil" target="_blank" rel="noopener noreferrer" class="underline">impots.gouv.fr ↗</a>
-		</p>
-	{/if}
-	{#if year.stoppedAt || year.otherTax > 0 || !year.exactRules}
-		<p class="meta-xs mt-1.5">
-			{[
-				year.stoppedAt ? `Pas de fiche de paie après ${formatMonth(year.stoppedAt).toLowerCase()} : l’estimation s’arrête là (importe les suivantes si ton contrat continue).` : '',
-				year.otherTax > 0 ? `Dont ≈ ${formatEUR(year.otherTax)} d’impôt sur tes autres revenus, hors provision du portage.` : '',
-				year.exactRules ? '' : `Barème ${year.year} pas encore dans l’app : estimation sur le plus proche.`
-			]
-				.filter(Boolean)
-				.join(' ')}
-		</p>
-	{/if}
+	<p class="tax-rate tabular" title={rateTitle}>
+		<span class="meta-xs">taux</span> <b>{formatPct(rate, 1)}</b>
+		{#if year.projectedMonths > 0 && year.rateToAvoid !== null && Math.abs(year.balance) > YEAR_TOLERANCE}
+			<span class="meta-xs">→</span> <b class:is-pay={status === 'pay' && act}>{formatPct(year.rateToAvoid, 1)}</b> <span class="meta-xs">pour solder {year.year}</span>
+		{/if}
+	</p>
 </div>
 
 <style>
-	.tax-year {
-		margin-top: 0.75rem;
-		padding-top: 0.625rem;
-		border-top: 1px solid var(--border-subtle);
+	.tax-link:hover {
+		color: var(--text);
+		text-decoration: underline;
+	}
+	.tax-head {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 0.25rem 0.75rem;
+		margin-top: 0.5rem;
+		font-size: 13px;
+	}
+	.is-pay {
+		color: var(--amber);
 	}
 	.tax-bar {
 		position: relative;
 		display: flex;
 		gap: 2px;
 		height: 10px;
+		margin-top: 0.5rem;
 		border-radius: 3px;
 	}
 	.tax-seg {
@@ -131,6 +160,12 @@
 		align-items: center;
 		gap: 5px;
 	}
+	.tax-est {
+		padding: 0 4px;
+		border-radius: 3px;
+		background: var(--surface-2);
+		font-size: 10px;
+	}
 	.tax-swatch {
 		display: inline-block;
 		width: 9px;
@@ -151,28 +186,24 @@
 		border-radius: 0;
 		background: var(--text);
 	}
-	/* Income: greys outside the portage, the accent for the portage, hatched while projected */
-	.is-before {
-		background: color-mix(in srgb, var(--text) 32%, transparent);
+	.tax-rate {
+		margin-top: 0.5rem;
+		font-size: 12px;
 	}
-	.is-benefits {
-		background: color-mix(in srgb, var(--text) 18%, transparent);
+	.tax-rate b {
+		font-weight: 600;
 	}
-	.is-partner {
-		background: color-mix(in srgb, var(--text) 24%, transparent);
-	}
-	.is-other {
-		background: color-mix(in srgb, var(--text) 10%, transparent);
-	}
-	.is-portage,
 	.is-withheld {
 		background: var(--accent);
 	}
-	.is-projected,
 	.is-tocome {
 		background: repeating-linear-gradient(45deg, var(--accent) 0 2px, var(--accent-soft) 2px 6px);
 	}
+	/* Left to pay next year: still to come, so hatched, in ink; the alert colour only once it is being collected */
 	.is-topay {
+		background: repeating-linear-gradient(45deg, color-mix(in srgb, var(--text) 62%, transparent) 0 2px, color-mix(in srgb, var(--text) 14%, transparent) 2px 6px);
+	}
+	.is-topay.is-due {
 		background: var(--amber);
 	}
 </style>

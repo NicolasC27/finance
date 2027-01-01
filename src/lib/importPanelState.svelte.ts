@@ -54,6 +54,7 @@ function attachSummaries(rows: ImportLine[], batch: File[], summaries: readonly 
 const MODULE_BY_FAMILY: Partial<Record<ImportFamily, ModuleId>> = {
 	'kraken-csv': 'crypto',
 	'krak-pdf': 'crypto',
+	'krak-csv': 'crypto',
 	'natixis-csv': 'patrimoine',
 	'natixis-pdf': 'patrimoine',
 	'impot-pdf': 'patrimoine',

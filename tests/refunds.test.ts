@@ -42,3 +42,19 @@ test('marquage automatique : soins et avances récents', () => {
 	const a = autoClaims(e, TODAY);
 	assert.deepEqual(a.map((c) => [c.expenseKey, c.source, c.who]), [['k1', 'sante', 'Sécu + mutuelle'], ['k3', 'personne', 'VIR LEA MARTIN']]);
 });
+
+test('health credits: a mutuelle paying « PRESTATIONS SANTE » (plural) refunds a visit', () => {
+	const c = claim({});
+	assert.ok(creditFrom(c, 'VIR XYZ PRESTATIONS SANTE PL 600000000001 PRESTATIONS'));
+	assert.ok(creditFrom(c, 'VIR XYZ PRESTATION'));
+	assert.equal(creditFrom(c, 'VIR XYZ PRESTATAIRE INFORMATIQUE'), false);
+});
+
+test('health credits: « C.P.A.M. » with dots plus the mutuelle settle a visit, the flat fee within tolerance', () => {
+	const visit = claim({ expected: 40, date: '2026-10-29' });
+	const s = matchRefunds([visit], [credit('sec', '2026-11-04', 20.05, 'VIR C.P.A.M. D EXEMPLEVILLE 260300000001'), credit('mut', '2026-11-05', 17.95, 'VIR XYZ PRESTATIONS SANTE PL 600000000001 PRESTATIONS')], '2026-11-10');
+	assert.equal(s[0]!.state, 'refunded');
+	assert.deepEqual(s[0]!.payments.map((p) => p.key), ['sec', 'mut']);
+	assert.ok(creditFrom(visit, 'VIR CPAM DU RHONE'));
+	assert.ok(creditFrom(visit, 'VIR C.P.A.M DE LYON'));
+});

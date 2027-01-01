@@ -43,6 +43,8 @@ export interface MerchantBrand extends MerchantLogo {
 /** Bundled brands, in match order: the first brand with a keyword in the label wins. */
 export const MERCHANT_BRANDS: readonly MerchantBrand[] = [
 	{ name: 'Uber Eats', color: '#06c167', keywords: ['UBER EATS', 'UBEREATS'] },
+	{ name: 'Paddle', color: '#12161e', keywords: ['PADDLE N', 'PADDLE NET', 'PADDLE COM'] },
+	{ name: 'Roon', color: '#12161e', keywords: ['R O O N', 'ROON LABS'] },
 	{ name: 'Deliveroo', color: '#00ccbc', keywords: ['DELIVEROO'] },
 	{ name: 'Just Eat', color: '#ff8000', keywords: ['JUST EAT', 'JUSTEAT'] },
 	{ name: "McDonald's", color: '#fbc817', keywords: ['MCDONALD', 'MCDONALDS', 'MC DONALD', 'MC DONALDS', 'MCDO'] },
@@ -171,7 +173,7 @@ export const MERCHANT_BRANDS: readonly MerchantBrand[] = [
 	{ name: 'DPD', color: '#dc0032', keywords: ['DPD'] },
 	{ name: 'Revolut', color: '#191c1f', keywords: ['REVOLUT'] },
 	{ name: 'N26', color: '#48ac98', keywords: ['N26'] },
-	{ name: 'Wise', color: '#9fe870', keywords: ['WISE EUROPE', 'WISE PAYMENTS', 'TRANSFERWISE', 'WISE COM', '^WISE$'] },
+	{ name: 'Wise', color: '#9fe870', keywords: ['WISE EUROPE', 'WISE PAYMENTS', 'TRANSFERWISE', 'WISE COM', 'MARNIX WISE', '^WISE$'] },
 	{ name: 'Lydia', color: '#0180ff', keywords: ['LYDIA SOLUTIONS', 'LYDIA APP', 'LYDIA SAS', '^LYDIA$'] },
 	{ name: 'Binance', color: '#f0b90b', keywords: ['BINANCE'] },
 	{ name: 'Coinbase', color: '#0052ff', keywords: ['COINBASE'] },

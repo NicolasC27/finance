@@ -7,6 +7,7 @@
 </script>
 
 <script lang="ts">
+	import InboxPanel from '$lib/components/InboxPanel.svelte';
 	import { onMount } from 'svelte';
 	import type { CategoryId, Transaction } from '$lib/types';
 	import { CATEGORIES, categorize, getCategory, txKey, type CatRule } from '$lib/categories';
@@ -44,7 +45,7 @@
 	} from '$lib/aiTriage.svelte';
 	import type { TriageChoice } from '$lib/aiTriage.svelte';
 	import type { TriageConfidence, TriageProposal } from '$lib/aiTriage';
-	import PageTitle from '$lib/components/PageTitle.svelte';
+	import PageHeader from '$lib/components/PageHeader.svelte';
 	import CategoryMark from '$lib/components/CategoryMark.svelte';
 	import { contextActions, SEPARATOR, type MenuInput } from '$lib/contextMenu.svelte';
 
@@ -55,6 +56,10 @@
 	 * Enter / →: skip; ←: back; M: hide from the budget
 	 * V: holidays (period of the date); G: keep in 'Autre'; R: 'always' rule on/off
 	 * I: accept the AI proposal of the card (« ✨ Proposer avec l'IA », report above the card)
+	 * Each category key wears the colour of its category. When the AI report holds a proposal for the
+	 * card, the button of that category is filled with its tint and the other keys go grey; the
+	 * operations of « Suivantes » that have a proposal show its mark. Nothing is guessed here: without
+	 * a proposal no button stands out.
 	 * Right click: the card offers the same actions as its keys; a report line offers Valider,
 	 * another category and Rejeter; the report folds or unfolds all its groups.
 	 */
@@ -134,6 +139,15 @@
 		const key = txKey(tx);
 		return report.find((r) => r.key === key) ?? null;
 	});
+	/** Category the AI proposes for the card, null without a proposal or when it proposes something else. */
+	const likelyCategory = $derived(currentProposal?.kind === 'category' ? (currentProposal.categoryId ?? null) : null);
+	/** AI proposals of the report by operation key (marks of the « Suivantes » list). */
+	const proposalByKey = $derived(new Map(report.map((r) => [r.key, r])));
+	/** Rows of « Suivantes » on a wide page; a narrow one stops at NEXT_SHOWN_NARROW. */
+	const NEXT_SHOWN = 11;
+	const NEXT_SHOWN_NARROW = 8;
+	const upcoming = $derived(pending.slice(1));
+
 	/**
 	 * « toujours » option of each category line of the unfolded groups, computed once per merchant
 	 * and group (ruleImpact scans every operation).
@@ -452,17 +466,18 @@
 	const progressPct = $derived(totalAtStart > 0 ? Math.round((sortedCount / totalAtStart) * 100) : 100);
 </script>
 
-<header class="mb-4 flex flex-wrap items-end justify-between gap-3">
-	<!-- Capital 'À' badly drawn in DM Serif (misplaced accent): title in accented lowercase -->
-	<PageTitle title="Opérations à trier" />
-	<div class="flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
+<PageHeader title="À traiter" class="mb-4">
+	{#snippet tools()}
 		<p class="meta-xs">{queue.length} à classer · {sortedCount} traitée{sortedCount > 1 ? 's' : ''} cette session</p>
 		{#if queue.length > 0 && aiTriageState.status !== 'running'}
 			<button type="button" class="btn btn-secondary btn-sm" onclick={runAi}>✨ {aiTriageState.proposals.length ? "Relancer l'IA" : "Proposer avec l'IA"}</button>
 		{/if}
-	</div>
-</header>
+	{/snippet}
+</PageHeader>
 
+<InboxPanel />
+
+<p class="label-plain mb-2">Opérations à trier · {queue.length}</p>
 <div class="mb-3 h-1 w-full overflow-hidden rounded-full" style="background-color: var(--surface-2);" aria-hidden="true">
 	<div class="h-full rounded-full transition-[width] duration-300" style="width: {progressPct}%; background-color: var(--accent);"></div>
 </div>
@@ -549,7 +564,7 @@
 							{@const opt = item.kind === 'category' ? ruleOptions.get(item.id) : undefined}
 							<li class="col-span-full grid grid-cols-subgrid items-center gap-y-1 border-t px-1 py-1.5 text-[13px]" style="border-color: var(--border-subtle);" use:contextActions={() => lineActions(item)}>
 								<span class="min-w-0 truncate" title={item.tx.remittance_information.join(' ')}>{merchantLabel(item.tx.remittance_information) || item.tx.remittance_information[0]}</span>
-								<span class="tabular text-right whitespace-nowrap {a >= 0 ? 'text-accent' : 'text-debit'}">{a >= 0 ? '+' : '−'}{formatEUR(Math.abs(a))}</span>
+								<span class="tabular text-right whitespace-nowrap {a >= 0 ? 'text-gain' : 'text-debit'}">{a >= 0 ? '+' : '−'}{formatEUR(Math.abs(a))}</span>
 								<span class="meta-xs col-span-2 flex min-w-0 items-center gap-1.5 lg:col-span-1">
 									<span class="tabular shrink-0">{formatDate(item.tx.booking_date)}</span>
 									{#if sub}<span class="shrink-0">› {sub}</span>{/if}
@@ -558,7 +573,7 @@
 								</span>
 								<span class="col-span-2 flex flex-wrap items-center gap-1.5 lg:col-span-1 lg:justify-end">
 									{#if opt}
-										<label class="meta-xs order-last flex items-center gap-1 lg:order-none {opt.allowed ? 'cursor-pointer' : 'opacity-60'}" title={opt.allowed ? `Règle pour ce commerçant : ${plural(opt.count, 'opération')}` : `Règle déconseillée : ${opt.reason}`}>
+										<label class="meta-xs order-last flex items-center gap-1 lg:order-none {opt.allowed ? 'cursor-pointer' : 'opacity-60'}" title={opt.allowed ? `Règle pour ce commerçant : ${plural(opt.count, 'opération')}` : `Règle déconseillée — ${opt.reason}`}>
 											<input type="checkbox" bind:checked={alwaysById[item.id]} disabled={!opt.allowed} />
 											toujours ({opt.count}&nbsp;op.)
 											{#if item.always && opt.allowed}<span class="chip chip-outline">suggéré</span>{/if}
@@ -605,7 +620,7 @@
 					<p class="serif truncate text-xl">{label || tx.remittance_information[0]}</p>
 					<p class="meta-xs mt-0.5 break-words">{tx.remittance_information.join(' ')}</p>
 				</div>
-				<p class="tabular shrink-0 text-xl font-semibold {amount >= 0 ? 'text-accent' : 'text-debit'}">{amount >= 0 ? '+' : '−'}{formatEUR(Math.abs(amount))}</p>
+				<p class="tabular shrink-0 text-xl font-semibold {amount >= 0 ? 'text-gain' : 'text-debit'}">{amount >= 0 ? '+' : '−'}{formatEUR(Math.abs(amount))}</p>
 			</div>
 			<p class="meta-xs mt-2">
 				{formatDate(tx.booking_date)}{#if tx.account} · {accountLabel(tx.account)}{/if}
@@ -627,23 +642,27 @@
 			{/if}
 
 			<!-- Categories: keys 1-9, 0 -->
-			<div class="mt-4 grid grid-cols-2 gap-1.5 sm:grid-cols-3" role="group" aria-label="Catégorie">
+			<div class="mt-4 grid grid-cols-2 gap-1.5 sm:grid-cols-3" class:has-likely={likelyCategory !== null} role="group" aria-label="Catégorie">
 				{#each CATS as c, i (c.id)}
+					{@const likely = c.id === likelyCategory}
 					<button
 						type="button"
-						class="press flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-[13px] transition-colors hover:border-[var(--text-2)]"
-						style="border-color: var(--hairline); background-color: var(--surface);"
+						class="cat press flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-[13px]"
+						class:likely
+						style="--cat: {c.color};"
+						title={likely && currentProposal ? `Proposée par l'IA (${CONFIDENCE[currentProposal.confidence].label})${currentProposal.reason ? ` — ${currentProposal.reason}` : ''}` : undefined}
 						onclick={() => apply(c.id)}
 					>
-						<kbd class="kbd">{KEYS[i]}</kbd>
+						<kbd class="kbd key" class:invisible={!KEYS[i]}>{KEYS[i] ?? '–'}</kbd>
 						<CategoryMark id={c.id} size={20} />
 						<span class="truncate">{c.label}</span>
+						{#if likely}<span class="ml-auto flex shrink-0 items-center gap-1" aria-label="proposée par l'IA"><span aria-hidden="true">✨</span><kbd class="kbd key">I</kbd></span>{/if}
 					</button>
 				{/each}
 			</div>
 
 			<div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-[13px]">
-				<label class="flex items-center gap-1.5 {canRule ? 'cursor-pointer' : 'opacity-60'}" title={impact?.generic ? `Règle déconseillée : ${impact.reason}` : undefined}>
+				<label class="flex items-center gap-1.5 {canRule ? 'cursor-pointer' : 'opacity-60'}" title={impact?.generic ? `Règle déconseillée — ${impact.reason}` : undefined}>
 					<input type="checkbox" bind:checked={alwaysRule} disabled={!canRule} />
 					Toujours pour « {label || 'ce libellé'} »
 					{#if impact}
@@ -675,24 +694,33 @@
 				<button type="button" class="btn btn-secondary btn-sm" disabled={skipped.length === 0} onclick={back}>← Revenir</button>
 				<button type="button" class="btn btn-secondary btn-sm" onclick={mask}>Masquer du budget <kbd class="kbd ml-1">M</kbd></button>
 				<button type="button" class="btn btn-secondary btn-sm" onclick={toVacation}>Vacances <kbd class="kbd ml-1">V</kbd></button>
-				<button type="button" class="btn btn-secondary btn-sm" onclick={keep}>Garder en « Autre » <kbd class="kbd ml-1">G</kbd></button>
+				<button type="button" class="btn btn-secondary btn-sm" class:keep-likely={currentProposal?.kind === 'keep-other'} style="--cat: {getCategory('autre').color};" title={currentProposal?.kind === 'keep-other' ? `Proposé par l'IA (${CONFIDENCE[currentProposal.confidence].label})` : undefined} onclick={keep}>Garder en « Autre » <kbd class="kbd ml-1">G</kbd></button>
 				{#if last && canUndoLast}<button type="button" class="btn btn-secondary btn-sm" onclick={undo}>Annuler « {last.label} » <kbd class="kbd ml-1">Z</kbd></button>{/if}
 			</div>
 		</section>
 
 		<aside class="card p-4 lg:col-span-5">
-			<h2 class="label-xs">Suivantes</h2>
+			<h2 class="label-xs">Suivantes{upcoming.length > 0 ? ` · ${upcoming.length}` : ''}</h2>
 			<ul class="mt-2 divide-y divide-[var(--border-subtle)] text-[13px]">
-				{#each pending.slice(1, 9) as n (txKey(n))}
+				{#each upcoming.slice(0, NEXT_SHOWN) as n, i (txKey(n))}
 					{@const a = signedAmount(n)}
-					<li class="flex items-baseline justify-between gap-3 py-1">
-						<span class="min-w-0 truncate">{merchantLabel(n.remittance_information) || n.remittance_information[0]}</span>
+					{@const p = proposalByKey.get(txKey(n))}
+					<li class="flex items-center justify-between gap-3 py-1 {i >= NEXT_SHOWN_NARROW ? 'max-lg:hidden' : ''}">
+						<span class="flex min-w-0 items-center gap-1.5">
+							{#if p && p.kind !== 'internal-transfer'}<CategoryMark id={p.kind === 'category' ? p.categoryId! : 'autre'} size={16} title />{/if}
+							<span class="min-w-0 truncate">{merchantLabel(n.remittance_information) || n.remittance_information[0]}</span>
+						</span>
 						<span class="tabular shrink-0 text-secondary">{formatDate(n.booking_date)} · {a >= 0 ? '+' : '−'}{formatEUR(Math.abs(a))}</span>
 					</li>
 				{:else}
 					<li class="py-1 text-secondary">Rien d'autre en attente.</li>
 				{/each}
 			</ul>
+			{#if upcoming.length > NEXT_SHOWN_NARROW}
+				<p class="meta-xs tabular mt-1 {upcoming.length > NEXT_SHOWN ? '' : 'lg:hidden'}">
+					+ <span class="lg:hidden">{upcoming.length - NEXT_SHOWN_NARROW}</span>{#if upcoming.length > NEXT_SHOWN}<span class="max-lg:hidden">{upcoming.length - NEXT_SHOWN}</span>{/if} autres
+				</p>
+			{/if}
 			{#if skipped.length > 0}
 				<p class="meta-xs mt-2">{skipped.length} passée{skipped.length > 1 ? 's' : ''}, revues en fin de file.</p>
 			{/if}
@@ -700,3 +728,41 @@
 		</aside>
 	</div>
 {/if}
+
+<style>
+	.cat {
+		border-color: var(--hairline);
+		background-color: var(--surface);
+	}
+
+	.cat .key {
+		font-weight: 600;
+		border-color: color-mix(in srgb, var(--cat) 55%, transparent);
+		color: color-mix(in oklab, var(--cat) 45%, var(--text));
+		background-color: color-mix(in srgb, var(--cat) 20%, transparent);
+	}
+
+	.cat:hover,
+	.cat:focus-visible {
+		border-color: color-mix(in srgb, var(--cat) 65%, transparent);
+		background-color: color-mix(in srgb, var(--cat) 9%, var(--surface));
+	}
+
+	.has-likely .cat:not(.likely) .key {
+		font-weight: 400;
+		border-color: var(--hairline);
+		color: var(--text-2);
+		background-color: transparent;
+	}
+
+	.cat.likely {
+		font-weight: 500;
+		border-color: var(--cat);
+		background-color: color-mix(in srgb, var(--cat) 18%, var(--surface));
+	}
+
+	.keep-likely {
+		border-color: var(--cat);
+		background-color: color-mix(in srgb, var(--cat) 18%, var(--surface));
+	}
+</style>

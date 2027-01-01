@@ -6,6 +6,7 @@ import { getSubcategory } from './subDict';
 import { merchantKey, merchantLabel } from './merchant';
 import { formatEUR, formatEURCompact, truncateLabel } from './format';
 import { isBudgetFlow, monthTotals, type CatOf } from './totals';
+import { KRAKEN_RE } from './scope';
 
 /**
  * 'Where the money goes' Sankey chart (Rapport page, Flux du mois): pure module with no rendering
@@ -26,7 +27,7 @@ import { isBudgetFlow, monthTotals, type CatOf } from './totals';
  *   (= the Rapport's net savings KPI).
  */
 
-export type SankeyKind = 'source' | 'refund' | 'draw' | 'category' | 'others' | 'reversal' | 'savings';
+export type SankeyKind = 'source' | 'refund' | 'draw' | 'category' | 'others' | 'reversal' | 'savings' | 'invested' | 'withdrawal';
 
 /** Detail line of a node (tooltip): subcategory, merchant, grouped item. */
 export interface SankeyDetail {
@@ -46,6 +47,10 @@ export interface SankeyNode {
 	/** Transactions filter on click (absent: node not clickable). */
 	categoryId?: CategoryId;
 	subId?: string;
+	/** Extra text filter of the Transactions page on click (Kraken transfers). */
+	search?: string;
+	/** Period total above the envelope × months (Analyse): outlined amber. */
+	over?: boolean;
 	/** Number of aggregated operations (0 for computed nodes). */
 	count: number;
 	/** Tooltip detail, sorted by decreasing amount (at most 3 shown). */
@@ -53,7 +58,10 @@ export interface SankeyNode {
 }
 
 export interface SankeyFlows {
+	/** First month of the period. */
 	monthKey: string;
+	/** Months of the period ('YYYY-MM'): one for the Rapport, the Analyse period otherwise. */
+	months: string[];
 	/** Rapport KPIs (monthTotals), for labels and percentages. */
 	income: number;
 	expenses: number;
@@ -74,6 +82,17 @@ export interface SankeyOptions {
 	maxCategories?: number;
 	/** Minimum share (of income / of spending) for a node of its own. */
 	minShare?: number;
+	/**
+	 * Analyse: the money set aside is shown in its parts instead of one 'Épargne nette' — transfers to
+	 * the savings accounts (category Épargne & transferts, Kraken lines left out), the invested
+	 * savings given by `invested`, and 'Non affecté' for what stayed on the account; transfers
+	 * received back from savings come in on the left.
+	 */
+	splitSavings?: boolean;
+	/** Transfers to Kraken over the period, in euros (analytics `invested`: excluded from the budget scope). */
+	invested?: number;
+	/** Monthly envelopes: a spending item above its envelope × months is marked `over`. */
+	budgets?: Partial<Record<CategoryId, number>>;
 }
 
 /** Colours of computed nodes: theme tokens (never red). */
@@ -153,14 +172,15 @@ interface CategoryAgg {
 }
 
 /**
- * Sankey nodes of a 'YYYY-MM' month; null if the month has no flow. `txs`: budget scope
- * (getBudgetTransactions), filtered here like monthTotals. Left: income sources (detected income
- * subcategory such as Salaire, else the merchant), then net refunds; right: spending groups,
- * grouping and deducted income; balance: net savings (right) or savings drawn (left).
+ * Sankey nodes of a 'YYYY-MM' month, or of a list of months (Analyse period); null if there is no
+ * flow. `txs`: budget scope (getBudgetTransactions), filtered here like monthTotals. Left: income
+ * sources (detected income subcategory such as Salaire, else the merchant), then net refunds;
+ * right: spending groups, grouping and deducted income; balance: net savings (right) or savings
+ * drawn (left), in parts with `splitSavings`.
  */
 export function buildSankeyFlows(
 	txs: Transaction[],
-	monthKey: string,
+	monthKey: string | readonly string[],
 	catOf: CatOf,
 	subOf: SubOf,
 	options: SankeyOptions = {}
@@ -168,17 +188,26 @@ export function buildSankeyFlows(
 	const maxSources = Math.max(1, options.maxSources ?? 5);
 	const maxCategories = Math.max(1, options.maxCategories ?? 9);
 	const minShare = options.minShare ?? 0.02;
+	const months = typeof monthKey === 'string' ? [monthKey] : [...monthKey];
+	const inPeriod = new Set(months);
 
 	const sources = new Map<string, SourceGroup>();
 	const cats = new Map<CategoryId, CategoryAgg>();
+	const transfers = { cents: 0, count: 0, parts: new Map<string, number>() };
 
 	for (const tx of txs) {
-		if (!isBudgetFlow(tx) || tx.booking_date.slice(0, 7) !== monthKey) continue;
+		if (!isBudgetFlow(tx) || !inPeriod.has(tx.booking_date.slice(0, 7))) continue;
 		const cat = catOf(tx);
 		const kind = flowKind(cat);
-		if (kind === 'transfer') continue;
 		const cents = Math.round(signedAmount(tx) * 100);
 		const name = displayName(tx);
+		if (kind === 'transfer') {
+			if (!options.splitSavings || KRAKEN_RE.test(tx.remittance_information.join(' '))) continue;
+			transfers.cents -= cents;
+			transfers.count++;
+			transfers.parts.set(name, (transfers.parts.get(name) ?? 0) - cents);
+			continue;
+		}
 		if (kind === 'income') {
 			const sub = subOf(tx);
 			const subDef = sub ? getSubcategory(sub) : undefined;
@@ -257,6 +286,10 @@ export function buildSankeyFlows(
 	const positiveCats = [...cats.values()].filter((c) => c.cents > 0);
 	const catsCents = positiveCats.reduce((s, c) => s + c.cents, 0);
 	const catSplit = bucketize(positiveCats, maxCategories, Math.round(catsCents * minShare));
+	const overBudget = (c: CategoryAgg) => {
+		const budget = options.budgets?.[c.id] ?? 0;
+		return budget > 0 && c.cents > Math.round(budget * 100) * months.length;
+	};
 	const right: SankeyNode[] = catSplit.kept.map((c): SankeyNode => {
 		const cat = getCategory(c.id);
 		const subs = new Map([...c.subs.entries()].map(([id, v]) => [getSubcategory(id)?.label ?? id, v]));
@@ -268,6 +301,7 @@ export function buildSankeyFlows(
 			kind: 'category',
 			side: 'right',
 			categoryId: c.id,
+			...(overBudget(c) ? { over: true } : {}),
 			count: c.count,
 			details: topDetails(subs)
 		};
@@ -299,22 +333,38 @@ export function buildSankeyFlows(
 		});
 	}
 
+	if (options.splitSavings) {
+		const investedCents = Math.round((options.invested ?? 0) * 100);
+		if (investedCents > 0) {
+			right.push({ id: 'investi', label: 'Épargne investie', value: toEuros(investedCents), color: SANKEY_COLORS.savings, kind: 'invested', side: 'right', categoryId: 'epargne', search: 'kraken', count: 0, details: [] });
+		}
+		if (transfers.cents > 0) {
+			right.push({ id: 'epargne', label: 'Virements d’épargne', value: toEuros(transfers.cents), color: SANKEY_COLORS.savings, kind: 'savings', side: 'right', categoryId: 'epargne', count: transfers.count, details: topDetails(transfers.parts) });
+		} else if (transfers.cents < 0) {
+			const received = new Map([...transfers.parts.entries()].map(([k, v]) => [k, -v]));
+			left.push({ id: 'repris', label: 'Repris sur l’épargne', value: toEuros(-transfers.cents), color: SANKEY_COLORS.draw, kind: 'withdrawal', side: 'left', categoryId: 'epargne', count: transfers.count, details: topDetails(received) });
+		}
+	}
+
 	const sumCents = (nodes: SankeyNode[]) => nodes.reduce((s, n) => s + Math.round(n.value * 100), 0);
 	const leftCents = sumCents(left);
 	const rightCents = sumCents(right);
 	if (leftCents === 0 && rightCents === 0) return null;
 	if (leftCents > rightCents) {
-		right.push({ id: 'epargne-nette', label: 'Épargne nette', value: toEuros(leftCents - rightCents), color: SANKEY_COLORS.savings, kind: 'savings', side: 'right', count: 0, details: [] });
+		const rest = options.splitSavings ? { id: 'reste', label: 'Non affecté' } : { id: 'epargne-nette', label: 'Épargne nette' };
+		right.push({ ...rest, value: toEuros(leftCents - rightCents), color: SANKEY_COLORS.savings, kind: 'savings', side: 'right', count: 0, details: [] });
 	} else if (rightCents > leftCents) {
 		left.push({ id: 'puise', label: "Puisé dans l'épargne", value: toEuros(rightCents - leftCents), color: SANKEY_COLORS.draw, kind: 'draw', side: 'left', count: 0, details: [] });
 	}
 
-	const t = monthTotals(txs, monthKey, catOf);
+	const totals = months.map((m) => monthTotals(txs, m, catOf));
+	const sumOf = (pick: (t: ReturnType<typeof monthTotals>) => number) => Math.round(totals.reduce((s, t) => s + pick(t), 0) * 100) / 100;
 	return {
-		monthKey,
-		income: t.income,
-		expenses: t.expenses,
-		net: t.net,
+		monthKey: months[0] ?? '',
+		months,
+		income: sumOf((t) => t.income),
+		expenses: sumOf((t) => t.expenses),
+		net: sumOf((t) => t.net),
 		left,
 		right,
 		total: toEuros(Math.max(leftCents, rightCents))
@@ -391,6 +441,8 @@ export interface SankeyLayoutOptions {
 	width: number;
 	/** Two-line labels; default: width < 520 px. */
 	compact?: boolean;
+	/** Height to fill (a tile of set height), at least 200 px; default: from the node count, 264–340 px. */
+	height?: number;
 }
 
 /** Label size (px), aligned on text-xs in app.css. */
@@ -467,7 +519,7 @@ export function layoutSankey(flows: SankeyFlows, opts: SankeyLayoutOptions): San
 	const padTop = 24;
 	const padBottom = 4;
 	const nMax = Math.max(flows.left.length, flows.right.length, 1);
-	const height = Math.round(Math.min(340, Math.max(compact ? 290 : 264, padTop + padBottom + nMax * spacing + 6)));
+	const height = opts.height !== undefined ? Math.round(Math.max(200, opts.height)) : Math.round(Math.min(340, Math.max(compact ? 290 : 264, padTop + padBottom + nMax * spacing + 6)));
 	const innerTop = padTop;
 	const innerH = height - padTop - padBottom;
 

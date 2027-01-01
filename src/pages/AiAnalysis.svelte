@@ -9,7 +9,7 @@
 	import { merchantLabel } from '$lib/merchant';
 	import { getTransactions } from '$lib/store.svelte';
 	import { modal } from '$lib/actions/modal';
-	import PageTitle from '$lib/components/PageTitle.svelte';
+	import PageHeader from '$lib/components/PageHeader.svelte';
 	import ModuleOptionsButton from '$lib/components/ModuleOptionsButton.svelte';
 	import { clearModuleActions, setModuleActions } from '$lib/sidePanel.svelte';
 	import { describeAction, actionKeys } from '$lib/aiActions';
@@ -36,11 +36,15 @@
 		type AiModel
 	} from '$lib/ai.svelte';
 	import { showToast } from '$lib/ui.svelte';
+	import { cssViewport, toCss } from '$lib/zoom';
 
 	/**
 	 * AI analysis: questions about your data, changes proposed by Claude (confirmed one by one,
 	 * undoable) and HTML reports. Goes through the local relay `npm run ia` (Claude Code +
 	 * subscription): nothing leaves without it.
+	 * The setup steps and « Comment ça marche » are quiet wells that fold away once the relay
+	 * answers (the « Relais branché ✓ » chip opens the setup again), and the conversation takes the
+	 * height left in the window so the question box stays on screen.
 	 */
 
 	const SUGGESTIONS: { label: string; prompt: string; mode: 'chat' | 'report' }[] = [
@@ -89,11 +93,30 @@
 	const formatSize = (n: number) => (n >= 1_048_576 ? `${(n / 1_048_576).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} Mo` : `${Math.max(1, Math.round(n / 1024))} Ko`);
 
 	const ready = $derived(aiState.connection === 'ok');
+	const settled = $derived(aiState.connection !== 'checking' && aiState.connection !== 'unknown');
+	let setupOpen = $state(false);
+	let helpOpen = $state<boolean | null>(null);
+	const showSetup = $derived(ready ? setupOpen : settled);
+	const showHelp = $derived(helpOpen ?? (settled && !ready));
+
+	let conversation = $state<HTMLElement | null>(null);
+	let room = $state(460);
+	function fit() {
+		if (!conversation) return;
+		room = Math.max(340, Math.round(cssViewport().height - toCss(conversation.getBoundingClientRect().top + window.scrollY) - 16));
+	}
+	$effect(() => {
+		void showSetup;
+		void conversation;
+		void tick().then(fit);
+	});
 	const txByKey = $derived(new Map(getTransactions().map((tx): [string, Transaction] => [txKey(tx), tx])));
 	const quotaPct = $derived(aiState.quota?.utilization !== undefined ? Math.round(aiState.quota.utilization * 100) : null);
 
 	onMount(() => {
 		void checkRelay();
+		window.addEventListener('resize', fit);
+		return () => window.removeEventListener('resize', fit);
 	});
 
 	// Scrolls to the bottom on every new content
@@ -151,25 +174,28 @@
 	const resetLabel = (ts?: number) => (ts ? new Date(ts * 1000).toLocaleString('fr-FR', { weekday: 'short', hour: '2-digit', minute: '2-digit' }) : '');
 </script>
 
-<header class="mb-3 flex flex-wrap items-end justify-between gap-3">
-	<PageTitle title="Analyse IA" />
-	<div class="flex flex-wrap items-center gap-2 text-[12px]">
-		<span class="chip {ready ? 'chip-accent' : 'chip-amber'}" title="Relais local {aiState.url}">
-			{#if aiState.connection === 'ok'}Relais connecté{:else if aiState.connection === 'checking'}Connexion…{:else if aiState.connection === 'bad-token'}Jeton à saisir{:else}Relais hors ligne{/if}
-		</span>
+<PageHeader title="Analyse IA" freshness={false}>
+	{#snippet tools()}
+		{#if ready}
+			<button type="button" class="chip cursor-pointer {setupOpen ? 'chip-accent' : 'chip-outline'}" aria-expanded={setupOpen} aria-controls="ai-setup" title="Relais local {aiState.url} : revoir le branchement" onclick={() => (setupOpen = !setupOpen)}>Relais branché ✓</button>
+		{:else}
+			<span class="chip {settled ? 'chip-amber' : 'chip-muted'}" title="Relais local {aiState.url}">
+				{#if aiState.connection === 'bad-token'}Jeton à saisir{:else if settled}Relais hors ligne{:else}Connexion…{/if}
+			</span>
+		{/if}
 		{#if quotaPct !== null}
 			<span class="chip {quotaPct >= 90 ? 'chip-amber' : 'chip-muted'}" title="Utilisation de ton abonnement Claude ({aiState.quota?.rateLimitType ?? ''})">
 				Quota {quotaPct} %{#if aiState.quota?.resetsAt} · reset {resetLabel(aiState.quota.resetsAt)}{/if}
 			</span>
 		{/if}
 		<ModuleOptionsButton module="ia" />
-	</div>
-</header>
+	{/snippet}
+</PageHeader>
 
-{#if !ready && aiState.connection !== 'checking' && aiState.connection !== 'unknown'}
-	<section class="card mb-3 p-4">
-		<p class="serif text-lg">Brancher l'analyse IA</p>
-		<ol class="mt-2 list-decimal space-y-1.5 pl-5 text-[13px]">
+{#if showSetup}
+	<section id="ai-setup" class="well mb-3" aria-label="Brancher l’analyse IA">
+		<h2 class="label-xs">Brancher l’analyse IA</h2>
+		<ol class="mt-1.5 list-decimal space-y-1 pl-5 text-[12px]">
 			<li>Dans un terminal, dossier <code class="kbd">app/</code> : <code class="kbd">npm run ia</code>. Le relais utilise ton Claude Code connecté (abonnement), sur ce PC uniquement.</li>
 			<li>
 				Colle le jeton affiché par le relais :
@@ -180,7 +206,7 @@
 			</li>
 		</ol>
 		<p class="meta-xs mt-2">
-			{#if !aiState.token}Pas encore de jeton.{:else if aiState.connection === 'bad-token'}Jeton refusé : recopie celui affiché par le relais.{:else}Relais injoignable sur {aiState.url} : est-il lancé ?{/if}
+			{#if ready}Relais branché sur {aiState.url}.{:else if !aiState.token}Pas encore de jeton.{:else if aiState.connection === 'bad-token'}Jeton refusé : recopie celui affiché par le relais.{:else}Relais injoignable sur {aiState.url} : est-il lancé ?{/if}
 			À chaque question, l'app envoie au relais un instantané de tes données (opérations catégorisées, budgets, patrimoine), puis Claude les analyse. Il ne modifie rien sans ton clic « Confirmer ».
 		</p>
 	</section>
@@ -188,8 +214,10 @@
 
 <div class="grid grid-cols-1 gap-3 lg:grid-cols-12">
 	<section
-		class="card flex min-h-[60vh] flex-col p-0 lg:col-span-8"
+		bind:this={conversation}
+		class="card flex flex-col p-0 lg:col-span-8"
 		class:depot
+		style="height: {room}px;"
 		aria-label="Conversation"
 		ondragover={(e) => {
 			if (ready && [...(e.dataTransfer?.types ?? [])].includes('Files')) {
@@ -205,7 +233,7 @@
 			void attach(e.dataTransfer?.files);
 		}}
 	>
-		<div bind:this={scroller} class="flex-1 space-y-3 overflow-y-auto p-4" style="max-height: calc(100vh - 260px);">
+		<div bind:this={scroller} class="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
 			{#if aiState.messages.length === 0}
 				<div class="py-6 text-center">
 					<p class="serif text-lg">Pose une question sur ton budget</p>
@@ -216,7 +244,7 @@
 								{s.mode === 'report' ? '📄 ' : ''}{s.label}
 							</button>
 						{/each}
-						<button type="button" class="press rounded-full border px-3 py-1 text-[12px] hover:border-[var(--text-2)]" style="border-color: var(--border);" disabled={!ready || aiState.busy || aiState.envoiPieces} onclick={() => receiptInput?.click()} title="Photo ou PDF d'un ticket : Claude retrouve l'opération et propose note, tags et catégorie">
+						<button type="button" class="press rounded-full border px-3 py-1 text-[12px] hover:border-[var(--text-2)]" style="border-color: var(--border);" disabled={!ready || aiState.busy || aiState.envoiPieces} onclick={() => receiptInput?.click()} title="Photo ou PDF d'un ticket — Claude retrouve l'opération et propose note, tags et catégorie">
 							🧾 Ticket de caisse
 						</button>
 					</div>
@@ -233,7 +261,7 @@
 				{:else}
 					<div class="max-w-full text-[13px]">
 						{#if m.text}
-							<div class="md" class:md-error={m.error}>{@html mdToHtml(m.text)}</div>
+							<div class="md" class:md-error={m.error}>{@html mdToHtml(m.text, { lead: !m.error })}</div>
 						{:else if aiState.busy}
 							<div class="md text-secondary">
 								{#if aiState.live}{@html mdToHtml(aiState.live)}{/if}
@@ -353,7 +381,7 @@
 								void importReceipt(e.dataTransfer?.files);
 							}}
 							disabled={!ready || aiState.envoiPieces}
-							title="Photo ou PDF d'un ticket de caisse (ou glisse-le sur ce bouton) : Claude retrouve l'opération bancaire et propose une note détaillée, des tags et, si besoin, la catégorie. Ce que tu as tapé sert de précision."
+							title="Photo ou PDF, ou glisse-le ici — Claude retrouve l'opération et propose note, tags, catégorie ; ton texte sert de précision"
 						>
 							🧾 Analyser un ticket
 						</button>
@@ -392,7 +420,7 @@
 		</div>
 	</section>
 
-	<aside class="space-y-3 lg:col-span-4">
+	<aside class="space-y-3 lg:col-span-4 lg:overflow-y-auto" style="max-height: {room}px;">
 		<section class="card p-4" aria-label="Rapports">
 			<h2 class="label-xs mb-2">Rapports</h2>
 			{#if aiState.reports.length === 0}
@@ -410,16 +438,22 @@
 				</ul>
 			{/if}
 		</section>
-		<section class="card p-4 text-[12px]" aria-label="Comment ça marche">
-			<h2 class="label-xs mb-2">Comment ça marche</h2>
-			<ul class="text-secondary list-disc space-y-1 pl-4">
-				<li>Le relais local lance Claude Code sur ton PC, avec ton abonnement : pas de clé API.</li>
-				<li>À chaque question, il reçoit un instantané de tes données, effacé quand tu arrêtes le relais.</li>
-				<li>Claude ne modifie rien lui-même : chaque modification attend ton « Confirmer » et reste annulable pendant la session.</li>
-				<li>La conversation garde le contexte ; « Nouvelle conversation » repart de zéro.</li>
-				<li>Pièces jointes (PDF, images) : gardées sur ce PC dans <code>.ia/workspace/pieces</code> jusqu'à ce que tu les retires (×) ; Claude les lit quand ta question en parle. Photos réduites à 2 000 px, sans métadonnées.</li>
-				<li>« Analyser un ticket » : Claude retrouve l'opération (montant, date d'achat du libellé carte) et propose note, tags et, si besoin, catégorie.</li>
-			</ul>
+		<section class="well text-[12px]" aria-label="Comment ça marche">
+			<h2>
+				<button type="button" class="well-toggle label-xs" aria-expanded={showHelp} aria-controls="ai-help" onclick={() => (helpOpen = !showHelp)}>
+					Comment ça marche<span class="chevron" aria-hidden="true">›</span>
+				</button>
+			</h2>
+			{#if showHelp}
+				<ul id="ai-help" class="text-secondary mt-2 list-disc space-y-1 pl-4">
+					<li>Le relais local lance Claude Code sur ton PC, avec ton abonnement : pas de clé API.</li>
+					<li>À chaque question, il reçoit un instantané de tes données, effacé quand tu arrêtes le relais.</li>
+					<li>Claude ne modifie rien lui-même : chaque modification attend ton « Confirmer » et reste annulable pendant la session.</li>
+					<li>La conversation garde le contexte ; « Nouvelle conversation » repart de zéro.</li>
+					<li>Pièces jointes (PDF, images) : gardées sur ce PC dans <code>.ia/workspace/pieces</code> jusqu'à ce que tu les retires (×) ; Claude les lit quand ta question en parle. Photos réduites à 2 000 px, sans métadonnées.</li>
+					<li>« Analyser un ticket » : Claude retrouve l'opération (montant, date d'achat du libellé carte) et propose note, tags et, si besoin, catégorie.</li>
+				</ul>
+			{/if}
 		</section>
 	</aside>
 </div>
@@ -457,6 +491,42 @@
 {/if}
 
 <style>
+	.well {
+		border-radius: 10px;
+		padding: 10px 14px;
+		background-color: var(--surface-2);
+	}
+	.well-toggle {
+		display: flex;
+		width: 100%;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		cursor: pointer;
+		text-align: left;
+	}
+	.chevron {
+		font-size: 14px;
+		line-height: 1;
+		color: var(--text-2);
+		transition: transform 160ms ease;
+	}
+	.well-toggle[aria-expanded='true'] .chevron {
+		transform: rotate(90deg);
+	}
+	.md :global(.lead) {
+		font-family: 'DM Serif Display', Georgia, 'Times New Roman', serif;
+		font-size: 16px;
+		line-height: 1.3;
+		letter-spacing: -0.005em;
+	}
+	.md :global(.lead:has(strong)) {
+		color: var(--text-2);
+	}
+	.md :global(.lead strong) {
+		font-weight: 400;
+		color: var(--text);
+	}
 	.depot {
 		outline: 2px dashed var(--accent);
 		outline-offset: 4px;
@@ -557,6 +627,9 @@
 	@media (prefers-reduced-motion: reduce) {
 		.dot-pulse {
 			animation: none;
+		}
+		.chevron {
+			transition: none;
 		}
 	}
 </style>

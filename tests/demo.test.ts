@@ -5,6 +5,8 @@ import { categorize, txKey } from '../src/lib/categories';
 import { validateAsset } from '../src/lib/assets';
 import { portageTaxProvisions, matchAllReports, type PortageData } from '../src/lib/portage';
 import { generateDemo } from '../scripts/demo.ts';
+import { detectRecurring } from '../src/lib/forecast';
+import { detectNewSubscriptions } from '../src/lib/newSubscriptions';
 
 /** Demo data (npm run demo): stable, valid, and every page has something to show. */
 
@@ -36,4 +38,12 @@ test('demo: valid assets (car with odometer readings), matched portage and tax p
 	assert.ok(portageTaxProvisions(portage).length === 4, 'taux de prélèvement bas : provision chaque mois');
 	const accounts = JSON.parse(demo['budget:accounts']!) as { balance: number; kind: string }[];
 	assert.ok(accounts.every((c) => (c.kind === 'pret' ? c.balance < 0 : c.balance > 0)), JSON.stringify(accounts));
+});
+
+test('demo: a subscription seen twice only announces its next debit on the Échéancier, whatever the demo day', () => {
+	for (const day of ['2026-10-03', '2026-11-03']) {
+		const list = day === '2026-10-03' ? txs : (JSON.parse(generateDemo(day)['budget:imported-txs']!) as Transaction[]);
+		const known = new Set(detectRecurring(list, {}, day).map((r) => r.key));
+		assert.ok(detectNewSubscriptions(list, known, day).some((s) => s.label === 'Lumiflix Studio' && s.nextDate > day), day);
+	}
 });

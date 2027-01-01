@@ -12,6 +12,7 @@
 
 import { LONG_TERM_INFLATION } from './inflation';
 import { analyzeLoan, resolveLoan, type InsuranceMode, type JobType, type LoanAnalysis, type LoanKind } from './loanStudy';
+import { todayIso } from './rangeCalendar';
 
 export { loanPayment, loanTotalCost } from './loanStudy';
 
@@ -120,7 +121,7 @@ export interface SimulateOptions {
 
 /** Budget and net-worth path over `horizon` months with the given changes (none = today). */
 export function simulate(base: Baseline, changes: readonly Change[], horizon = 240, opts: SimulateOptions = {}): Simulation {
-	const today = opts.today ?? new Date().toISOString().slice(0, 10);
+	const today = opts.today ?? todayIso();
 	const sum = (t: ChangeType) => changes.filter((c) => c.type === t && Number.isFinite(c.amount)).reduce((s, c) => s + c.amount, 0);
 	const income = r2(base.income + sum('income'));
 	const expenses = r2(base.expenses + sum('expense'));

@@ -39,6 +39,24 @@ const KRAKEN_KEYS = 'budget:kraken-keys';
 const MIRROR_KEYS: ReadonlySet<string> = new Set(['budget:theme']);
 const WRITE_DELAY_MS = 300;
 const RETRY_MS = 5000;
+/** Browser budget for every keepalive request of a leaving page together (~64 KB). */
+const KEEPALIVE_BUDGET = 60_000;
+/** Browser copy of the changes a leaving page could not send, replayed at the next load. */
+const UNSENT_KEY = 'budget-unsent';
+
+/** Short fingerprint of a raw value (undefined: missing key), to tell later whether the database moved. */
+function fingerprint(value: string | undefined): string {
+	if (value === undefined) return '-';
+	let hash = 0x811c9dc5;
+	for (let i = 0; i < value.length; i++) hash = Math.imul(hash ^ value.charCodeAt(i), 0x01000193);
+	return `${value.length}:${(hash >>> 0).toString(36)}`;
+}
+
+/** A change kept for the next load, with the database values it was made on top of. */
+interface Unsent {
+	value: string | null;
+	base: string[];
+}
 
 export const diskState = {
 	/**
@@ -53,7 +71,7 @@ export const diskState = {
 	/** Reason when the database is unreachable ('erreur' mode). */
 	erreur: '',
 	/** Secrets stored server side (keyring): never their value, only their presence. */
-	secrets: { kraken: false }
+	secrets: { kraken: false, linky: false, grdf: false, mieleClient: false, miele: false, switchbot: false, meross: false, hue: false, infoportage: false, swile: false, wawashi: false, lucca: false }
 };
 
 /** Equality of two raw values (semantic for JSON). */
@@ -100,6 +118,11 @@ class DiskStorage {
 	/** Pending sends: a write waits for the previous one (otherwise a false conflict with itself). */
 	private file: Promise<void> = Promise.resolve();
 	private conflits = new Set<string>();
+	/** Keys whose request is on its way. */
+	private inFlight = new Set<string>();
+	/** Fingerprint of what the database holds per key, and of what the request on its way will write. */
+	private stored = new Map<string, string>();
+	private sending = new Map<string, string>();
 
 	constructor(
 		private mem: Map<string, string>,
@@ -110,7 +133,64 @@ class DiskStorage {
 		document.addEventListener('visibilitychange', () => {
 			if (document.visibilityState === 'hidden') void this.flush();
 		});
-		window.addEventListener('pagehide', () => void this.flush(true));
+		window.addEventListener('pagehide', () => this.leave());
+		for (const [key, value] of mem) this.stored.set(key, fingerprint(value));
+	}
+
+	/**
+	 * The page is leaving: every change not known to be written (waiting, or on its way: the browser
+	 * may drop a normal request at unload) is kept in the browser for the next load, next to what the
+	 * other tabs kept. Small waiting changes whose key has no request on its way also go at once
+	 * (keepalive, within the browser budget in bytes); the next load then finds them written.
+	 */
+	private leave(): void {
+		const now = new Map<string, string | undefined>();
+		const later: Record<string, Unsent> = {};
+		let budget = KEEPALIVE_BUDGET;
+		for (const key of new Set([...this.dirty, ...this.inFlight])) {
+			const value = this.mem.get(key);
+			const base = [this.sending.get(key), this.stored.get(key) ?? fingerprint(undefined)].filter((b): b is string => !!b);
+			later[key] = { value: value ?? null, base: [...new Set(base)] };
+			if (!this.dirty.has(key) || this.inFlight.has(key)) continue;
+			const size = value === undefined ? 0 : value.length < budget ? new TextEncoder().encode(value).byteLength : budget;
+			if (size < budget) {
+				budget -= size;
+				now.set(key, value);
+			}
+		}
+		if (Object.keys(later).length) {
+			try {
+				const kept = JSON.parse(this.real.getItem(UNSENT_KEY) ?? '{}') as Record<string, Unsent>;
+				this.real.setItem(UNSENT_KEY, JSON.stringify({ ...(kept && typeof kept === 'object' ? kept : {}), ...later }));
+			} catch {
+			}
+		}
+		if (now.size) void this.envoyer(true, now);
+	}
+
+	/**
+	 * Sends the changes the previous page kept for later, when the database still holds what they were
+	 * made on top of (otherwise another tab changed the key since: nothing is overwritten).
+	 */
+	replayUnsent(): void {
+		const raw = this.real.getItem(UNSENT_KEY);
+		if (!raw) return;
+		this.real.removeItem(UNSENT_KEY);
+		let list: Record<string, Unsent>;
+		try {
+			list = JSON.parse(raw) as Record<string, Unsent>;
+		} catch {
+			return;
+		}
+		for (const [key, entry] of Object.entries(list)) {
+			if (!this.onDisk(key) || !entry || !Array.isArray(entry.base)) continue;
+			const current = fingerprint(this.mem.get(key));
+			const value = entry.value ?? undefined;
+			if (current === fingerprint(value) || !entry.base.includes(current)) continue;
+			if (value === undefined) this.mem.delete(key);
+			else this.mem.set(key, value);
+			this.schedule(key);
+		}
 	}
 
 	private onDisk(key: string): boolean {
@@ -182,9 +262,8 @@ class DiskStorage {
 		return run;
 	}
 
-	/** Sends the changed keys after the pending sends (when the page is leaving: immediately). */
-	flush(keepalive = false): Promise<void> {
-		if (keepalive) return this.envoyer(true);
+	/** Sends the changed keys after the pending sends. */
+	flush(): Promise<void> {
 		this.file = this.file.then(() => this.envoyer(false));
 		return this.file;
 	}
@@ -194,7 +273,7 @@ class DiskStorage {
 	 * never resent: a 409 means the key changed in another tab, nothing is
 	 * overwritten and the user reloads. Preference keys go without a version:
 	 * the last tab wins, a theme or a visit snapshot is never a conflict.
-	 * keepalive is only used for small values (browser limit ~64 KB).
+	 * keepalive is only used by a leaving page, for small values (see leave).
 	 */
 	private async envoyer(keepalive: boolean, given?: Map<string, string | undefined>): Promise<void> {
 		if (!given && this.timer) {
@@ -210,12 +289,14 @@ class DiskStorage {
 				const value = given ? given.get(key) : this.mem.get(key);
 				const headers: Record<string, string> = { ...HEADERS, 'content-type': 'text/plain;charset=utf-8' };
 				if (this.versions && !PREF_KEYS.has(key)) headers['x-budget-version'] = this.versions.get(key) ?? '';
+				this.inFlight.add(key);
+				this.sending.set(key, fingerprint(value));
 				try {
 					const res = await fetch(`${ENDPOINT}/${encodeURIComponent(key)}`, {
 						method: value === undefined ? 'DELETE' : 'PUT',
 						headers,
 						body: value,
-						keepalive: keepalive && (value?.length ?? 0) < 60_000
+						keepalive
 					});
 					if (res.status === 409) {
 						if (!this.conflits.has(key)) onConflict?.(key);
@@ -223,14 +304,19 @@ class DiskStorage {
 						return;
 					}
 					if (!res.ok) throw new Error(String(res.status));
-					if (this.versions && !keepalive) {
+					if (this.versions) {
 						const body = (await res.json().catch(() => ({}))) as { version?: unknown };
 						this.versions.set(key, typeof body.version === 'string' ? body.version : null);
 					}
+					this.stored.set(key, fingerprint(value));
+					if (given && this.mem.get(key) === value) this.dirty.delete(key);
 					written.push(key);
 				} catch {
 					this.dirty.add(key);
 					failed = true;
+				} finally {
+					this.inFlight.delete(key);
+					this.sending.delete(key);
 				}
 			})
 		);
@@ -268,7 +354,7 @@ function budgetKeys(store: Storage): string[] {
 	return keys;
 }
 
-type ReadResult = { dir: string; data: Record<string, string>; versions: Record<string, string> | null; secrets: { kraken: boolean } } | { erreur: string } | null;
+type ReadResult = { dir: string; data: Record<string, string>; versions: Record<string, string> | null; secrets: { kraken: boolean; linky: boolean; grdf: boolean; mieleClient: boolean; miele: boolean; switchbot: boolean; meross: boolean; hue: boolean; infoportage: boolean; swile: boolean; wawashi: boolean; lucca: boolean } } | { erreur: string } | null;
 
 /** null: no data server (including an HTML page from static hosting or an old server); { erreur }: server present but database unreachable. */
 async function fetchAll(): Promise<ReadResult> {
@@ -279,7 +365,7 @@ async function fetchAll(): Promise<ReadResult> {
 		return null;
 	}
 	if (res.status === 404) return null;
-	type ResponseBody = { dir?: string; data?: Record<string, string>; versions?: Record<string, string>; secrets?: { kraken?: boolean }; error?: string; message?: string };
+	type ResponseBody = { dir?: string; data?: Record<string, string>; versions?: Record<string, string>; secrets?: { kraken?: boolean; linky?: boolean; grdf?: boolean; mieleClient?: boolean; miele?: boolean; switchbot?: boolean; meross?: boolean; hue?: boolean; infoportage?: boolean; swile?: boolean; wawashi?: boolean; lucca?: boolean }; error?: string; message?: string };
 	let body: ResponseBody | null;
 	try {
 		body = (await res.json()) as ResponseBody | null;
@@ -288,7 +374,7 @@ async function fetchAll(): Promise<ReadResult> {
 	}
 	if (!res.ok) return { erreur: body?.message ?? body?.error ?? `erreur ${res.status}` };
 	return body && typeof body.data === 'object'
-		? { dir: body.dir ?? '', data: body.data, versions: body.versions && typeof body.versions === 'object' ? body.versions : null, secrets: { kraken: body.secrets?.kraken === true } }
+		? { dir: body.dir ?? '', data: body.data, versions: body.versions && typeof body.versions === 'object' ? body.versions : null, secrets: { kraken: body.secrets?.kraken === true, linky: body.secrets?.linky === true, grdf: body.secrets?.grdf === true, mieleClient: body.secrets?.mieleClient === true, miele: body.secrets?.miele === true, switchbot: body.secrets?.switchbot === true, meross: body.secrets?.meross === true, hue: body.secrets?.hue === true, infoportage: body.secrets?.infoportage === true, swile: body.secrets?.swile === true, wawashi: body.secrets?.wawashi === true, lucca: body.secrets?.lucca === true } }
 		: null;
 }
 
@@ -333,6 +419,17 @@ export async function initDiskStorage(): Promise<void> {
 	const mem = new Map(Object.entries(disk.data));
 	let versions: Map<string, string | null> | null = disk.versions ? new Map(Object.entries(disk.versions)) : null;
 	diskState.secrets.kraken = disk.secrets.kraken;
+	diskState.secrets.linky = disk.secrets.linky;
+	diskState.secrets.grdf = disk.secrets.grdf;
+	diskState.secrets.mieleClient = disk.secrets.mieleClient;
+	diskState.secrets.miele = disk.secrets.miele;
+	diskState.secrets.switchbot = disk.secrets.switchbot;
+	diskState.secrets.meross = disk.secrets.meross;
+	diskState.secrets.hue = disk.secrets.hue;
+	diskState.secrets.infoportage = disk.secrets.infoportage;
+	diskState.secrets.swile = disk.secrets.swile;
+	diskState.secrets.wawashi = disk.secrets.wawashi;
+	diskState.secrets.lucca = disk.secrets.lucca;
 	await migrateKrakenKeys(real);
 
 	const diskHasData = [...mem.keys()].some((k) => !MIRROR_KEYS.has(k));
@@ -361,6 +458,7 @@ export async function initDiskStorage(): Promise<void> {
 	}
 
 	const store = new DiskStorage(mem, real, versions);
+	store.replayUnsent();
 	activeStore = store;
 	watchOtherTabs();
 	Object.defineProperty(window, 'localStorage', { configurable: true, get: () => store });

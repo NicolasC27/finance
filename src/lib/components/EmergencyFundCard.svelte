@@ -1,13 +1,6 @@
 <script lang="ts">
-	import type { CategoryId } from '$lib/types';
-	import { categorize } from '$lib/categories';
-	import { subcategorize } from '$lib/subcategories';
-	import { budgetState } from '$lib/budget.svelte';
-	import { getMerchantCategoryMap } from '$lib/store.svelte';
-	import { getBudgetTransactions } from '$lib/transfers.svelte';
-	import { monthTotals, isBudgetFlow } from '$lib/totals';
-	import { signedAmount } from '$lib/data';
 	import { formatEUR } from '$lib/sensitiveFormat';
+	import { getUsualSpendingMonths } from '$lib/usualSpending.svelte';
 	import { getAccountsView, getCryptoTotal, getEmployeeSavingsTotal, getNatixisCashCounted } from '$lib/wealth.svelte';
 	import { persistJson } from '$lib/storage';
 	import { coverage, readTarget, referenceSpending, type EmergencyTarget } from '$lib/emergencyFund';
@@ -16,9 +9,9 @@
 	 * Emergency fund (dashboard): months of usual spending covered by the available savings (current
 	 * accounts and savings accounts), against a target range (3 to 6 months, adjustable). Usual
 	 * spending: last 12 complete months, internal transfers and vehicle purchases out, one-off months
-	 * capped. Locked savings (employee savings, crypto) are shown apart, never counted.
+	 * capped. Locked savings (employee savings, crypto) are never counted. The calculation reads in
+	 * the tooltips, the card keeps the gauge.
 	 */
-	let { showDetails = true }: { showDetails?: boolean } = $props();
 
 	const KEY = 'budget:emergency-target';
 	const load = (): EmergencyTarget => {
@@ -31,17 +24,7 @@
 	let target = $state(load());
 	let editing = $state(false);
 
-	const monthKey = new Date().toISOString().slice(0, 7);
-	const monthly = $derived.by(() => {
-		const txs = getBudgetTransactions();
-		const mm = getMerchantCategoryMap();
-		const catOf = (tx: Parameters<typeof categorize>[0]): CategoryId => categorize(tx, budgetState.overrides, undefined, mm);
-		const months = [...new Set(txs.filter(isBudgetFlow).map((t) => t.booking_date.slice(0, 7)))].filter((m) => m < monthKey).sort().slice(-12);
-		return months.map((m) => {
-			const purchase = txs.filter((t) => t.booking_date.startsWith(m) && isBudgetFlow(t) && subcategorize(t, budgetState.overrides, undefined, mm) === 'achat-vehicule').reduce((s, t) => s - signedAmount(t), 0);
-			return Math.max(0, monthTotals(txs, m, catOf).expenses - purchase);
-		});
-	});
+	const monthly = $derived(getUsualSpendingMonths());
 	const reference = $derived(referenceSpending(monthly));
 	const accounts = $derived(getAccountsView().filter((a) => (a.kind === 'courant' || a.kind === 'livret') && a.balance > 0));
 	const available = $derived(Math.round(accounts.reduce((s, a) => s + a.balance, 0) * 100) / 100);
@@ -56,6 +39,19 @@
 		persistJson(KEY, target);
 	}
 	const fmtMonths = (m: number) => m.toLocaleString('fr-FR', { maximumFractionDigits: 1 });
+	const plural = (n: number, word: string) => `${word}${n > 1 ? 's' : ''}`;
+	/** How the months are counted, then what is left out. */
+	const calcTitle = $derived(
+		[
+			`Disponible ${formatEUR(available)} ÷ dépenses habituelles ${formatEUR(reference)} par mois`,
+			`${accounts.length} ${plural(accounts.length, 'compte')} ${plural(accounts.length, 'courant')} et ${plural(accounts.length, 'livret')}, moyenne des ${monthly.length} derniers mois, achats de véhicule et mois exceptionnels écartés.`,
+			locked.salariale > 0 || locked.crypto > 0
+				? `Non compté (bloqué ou volatil) : ${[locked.salariale > 0 ? `épargne salariale ${formatEUR(locked.salariale)}` : '', locked.crypto > 0 ? `crypto ${formatEUR(locked.crypto)}` : ''].filter(Boolean).join(' · ')}.`
+				: ''
+		]
+			.filter(Boolean)
+			.join('\n')
+	);
 </script>
 
 <div class="flex items-baseline justify-between gap-2">
@@ -65,8 +61,8 @@
 {#if cov.months === null}
 	<p class="meta-xs mt-2">Il faut au moins un mois complet de dépenses pour calculer la couverture.</p>
 {:else}
-	<p class="mt-1.5"><span class="amount-md tabular">{fmtMonths(cov.months)} mois</span> <span class="meta-xs">de dépenses couverts</span></p>
-	<div class="relative mt-2 h-2 rounded-full" style="background-color: var(--surface-2);" role="img" aria-label="{fmtMonths(cov.months)} mois couverts, cible de {target.min} à {target.max} mois">
+	<p class="mt-1.5" title={calcTitle}><span class="amount-md tabular">{fmtMonths(cov.months)} mois</span> <span class="meta-xs">de dépenses couverts</span></p>
+	<div class="relative mt-2 h-2 rounded-full" style="background-color: var(--surface-2);" role="img" aria-label="{fmtMonths(cov.months)} mois couverts, cible de {target.min} à {target.max} mois" title="Cible : {target.min} à {target.max} mois">
 		<div class="absolute inset-y-0 rounded-full" style="left: {pos(target.min)}; width: calc({pos(target.max)} - {pos(target.min)}); background-color: color-mix(in srgb, var(--accent) 22%, transparent);"></div>
 		<div class="absolute inset-y-0 left-0 rounded-full transition-[width] duration-500" style="width: {pos(cov.months)}; background-color: {STATE[cov.state].color}; opacity: 0.85;"></div>
 		{#each [target.min, target.max] as m (m)}
@@ -78,12 +74,7 @@
 		{#each [target.min, target.max] as m (m)}<span class="absolute -translate-x-1/2" style="left: {pos(m)};">{m}</span>{/each}
 		<span class="absolute right-0">{scaleMax} mois</span>
 	</div>
-	<p class="meta-xs">Cible : {target.min} à {target.max} mois</p>
 	{#if cov.state === 'below'}<p class="meta-xs mt-1.5" style="color: var(--amber);">Il manque {formatEUR(cov.missing)} pour atteindre {target.min} mois.</p>{/if}
-	{#if showDetails}
-		<p class="meta-xs mt-1.5">Disponible {formatEUR(available)} ({accounts.length} compte{accounts.length > 1 ? 's' : ''} courant{accounts.length > 1 ? 's' : ''} et livret{accounts.length > 1 ? 's' : ''}) ÷ dépenses habituelles {formatEUR(reference)} par mois (moyenne des {monthly.length} derniers mois, achats de véhicule et mois exceptionnels écartés).</p>
-		{#if locked.salariale > 0 || locked.crypto > 0}<p class="meta-xs mt-0.5">Non compté (bloqué ou volatil) : {locked.salariale > 0 ? `épargne salariale ${formatEUR(locked.salariale)}` : ''}{locked.salariale > 0 && locked.crypto > 0 ? ' · ' : ''}{locked.crypto > 0 ? `crypto ${formatEUR(locked.crypto)}` : ''}.</p>{/if}
-	{/if}
 {/if}
 {#if editing}
 	<div class="meta-xs mt-2 flex items-center gap-1.5">

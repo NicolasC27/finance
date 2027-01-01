@@ -102,7 +102,7 @@
 		class="min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-[var(--text-3)]"
 		placeholder={compact ? 'Nouvelle dépense : leboncoin 20,25 €…' : 'Nouvelle dépense : leboncoin 20,25 € · resto hier 34 € swile'}
 		aria-label="Saisir une dépense : une phrase puis Entrée ; Maj+Entrée pour les détails"
-		title="Une phrase suffit : marchand, montant, et la date si ce n'est pas aujourd'hui. Entrée : enregistrée tout de suite · Maj+Entrée : les détails"
+		title="Marchand, montant, et la date si besoin — Entrée : enregistrer tout de suite · Maj+Entrée : les détails"
 		autocomplete="off"
 		spellcheck="false"
 		maxlength="300"
@@ -124,7 +124,7 @@
 			{/if}
 		</span>
 		<button type="button" class="chip shrink-0 cursor-pointer {cash ? 'chip-accent' : 'chip-muted'}" aria-pressed={cash} title={cash ? 'Payé en liquide : sort du porte-monnaie, sans relevé à attendre' : 'Payé en liquide ? Le porte-monnaie se remplit avec tes retraits'} onmousedown={(e) => e.preventDefault()} onclick={toggleCash}>{cashChipLabel()}</button>
-		<span class="tabular shrink-0 text-[13px] font-medium {draft.credit ? 'text-accent' : 'text-debit'}">{draft.credit ? '+' : '−'}{formatEUR(draft.amount)}</span>
+		<span class="tabular shrink-0 text-[13px] font-medium {draft.credit ? 'text-gain' : 'text-debit'}">{draft.credit ? '+' : '−'}{formatEUR(draft.amount)}</span>
 		{#if !compact}<span class="meta-xs hidden shrink-0 xl:inline">{needsALook ? '↵ vérifier' : plan ? `↵ enregistrer les ${plan.length} échéances` : '↵ enregistrer · ⇧↵ détails'}</span>{/if}
 	{:else if text.trim()}
 		<span class="meta-xs shrink-0">et le montant ?</span>

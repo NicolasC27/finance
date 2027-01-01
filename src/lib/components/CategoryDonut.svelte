@@ -25,6 +25,8 @@
 	let {
 		slices,
 		total,
+		centerValue = undefined,
+		centerTip = '',
 		centerLabel = 'Dépensé',
 		isSliceClickable,
 		onSliceClick,
@@ -36,6 +38,10 @@
 	}: {
 		slices: DonutSlice[];
 		total: number;
+		/** Amount in the centre when it differs from the slices' sum (net spending after refunds). */
+		centerValue?: number;
+		/** App tooltip of the centre amount. */
+		centerTip?: string;
 		centerLabel?: string;
 		/** Predicate: a clickable segment triggers onSliceClick (otherwise normal cursor). */
 		isSliceClickable?: (slice: DonutSlice) => boolean;
@@ -235,14 +241,14 @@
 					onclick={onCenterClick}
 				>
 					<span class="label-plain pointer-events-none !text-[10px]">{centerLabel}</span>
-					<span class="pointer-events-none mt-0.5 text-[14px] font-semibold"><NarrowAmount value={total} /></span>
+					<span class="pointer-events-none mt-0.5 text-[14px] font-semibold"><NarrowAmount value={centerValue ?? total} /></span>
 				</button>
 			{:else}
 				<div class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-6 text-center">
 					{#key hoveredSlice?.id ?? ''}
 						<span class="donut-center flex flex-col items-center">
 							<span class="label-plain max-w-full truncate !text-[10px]" style={hoveredSlice ? `color: ${hoveredSlice.color};` : ''}>{hoveredSlice?.label ?? centerLabel}</span>
-							<span class="mt-0.5 text-[14px] font-semibold"><NarrowAmount value={hoveredSlice?.value ?? total} /></span>
+							<span class="mt-0.5 text-[14px] font-semibold {centerTip && !hoveredSlice ? 'pointer-events-auto' : ''}" title={centerTip && !hoveredSlice ? centerTip : undefined}><NarrowAmount value={hoveredSlice?.value ?? centerValue ?? total} /></span>
 							{#if hoveredSlice}<span class="meta-xs tabular">{pctOf(hoveredSlice.value)}</span>{/if}
 						</span>
 					{/key}

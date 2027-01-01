@@ -1,54 +1,68 @@
 <script lang="ts">
+	import LeadAmount from '$lib/components/LeadAmount.svelte';
+	import WeeklyReviewPill from '$lib/components/WeeklyReviewPill.svelte';
+	import CultureRequestPill from '$lib/components/CultureRequestPill.svelte';
 	import RefundsCard from '$lib/components/RefundsCard.svelte';
 	import EmergencyFundCard from '$lib/components/EmergencyFundCard.svelte';
 	import { segmented } from '$lib/actions/segmented';
 	import type { CategoryId, Transaction } from '$lib/types';
-	import { isPending, isPlannedInstalment, signedAmount, spendAmount, cumulativeBalance, type BalancePoint, isBankTx } from '$lib/data';
+	import { isPending, isPlannedInstalment, signedAmount, spendAmount, cumulativeBalance, isBankTx } from '$lib/data';
 	import { accountOf } from '$lib/scope';
 	import { flowKind } from '$lib/flow';
-	import { monthTotals, monthCutoffDay, lastFlowDate, isBudgetFlow, daysInMonth } from '$lib/totals';
-	import { shiftMonthKey } from '$lib/insights';
+	import { monthTotals, monthSpend, monthCutoffDay, lastFlowDate, isBudgetFlow, daysInMonth, expenseBudgetTotal, dailyCumulativeSpend } from '$lib/totals';
+	import { dataFreshness, isMonthClosed } from '$lib/freshness';
 	import { categorize, getCategory, isWealthMovement, txKey } from '$lib/categories';
 	import { getSubcategory, subcategorize } from '$lib/subcategories';
 	import { lighten } from '$lib/color';
 	import { budgetState } from '$lib/budget.svelte';
 	import { getTransactions, getMerchantCategoryMap, txState } from '$lib/store.svelte';
 	import { getBudgetTransactions } from '$lib/transfers.svelte';
-	import { getAccountsView, krakenState, refreshPrices } from '$lib/wealth.svelte';
-	import { krakenLedgerState } from '$lib/krakenLedger.svelte';
-	import { onMount, untrack } from 'svelte';
+	import { getAccountsView } from '$lib/wealth.svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import Block from '$lib/components/Block.svelte';
 	import TileCanvas from '$lib/components/TileCanvas.svelte';
+	import MonthTasks from '$lib/components/MonthTasks.svelte';
 	import type { BlockElement } from '$lib/layoutModel';
 	import NotesCard from '$lib/components/NotesCard.svelte';
 	import SavingsGoalCard from '$lib/components/SavingsGoalCard.svelte';
 	import { orderedIds, isFullscreen, storeByDefault, layoutState, setFullscreen } from '$lib/layout.svelte';
 	import { DASHBOARD_DETAIL_BLOCKS, DASHBOARD_KPI_BLOCKS, DASHBOARD_MAIN_BLOCKS } from '$lib/layoutModel';
 	import { isSectionCollapsed, toggleSectionCollapse } from '$lib/ui.svelte';
-	import type { AccountKind } from '$lib/csvCore';
-	import { formatMonth, monthKeyOf, formatEUR, formatDate, truncateLabel, sensitiveEUR } from '$lib/format';
-	import { merchantLabel } from '$lib/merchant';
+	import { formatMonth, formatPayDay, formatEUR, sensitiveEUR } from '$lib/format';
+	import { periodBoundsOf, periodKeyOf, prevPeriodKeyOf } from '$lib/period.svelte';
+	import { formatPeriodLong, inPeriod, isPayPeriodKey, periodEnded, periodPhrase } from '$lib/period';
 	import { merchantSearchQuery } from '$lib/merchantSearch';
-	import { buildEditorialSummary } from '$lib/report';
-	import StatCard from '$lib/components/StatCard.svelte';
+	import { buildEditorialSummary, monthName as reportMonthName } from '$lib/report';
+	import { shiftMonthKey } from '$lib/insights';
+	import { biggestSpend, monthCaption } from '$lib/captions';
+	import { listLabel } from '$lib/merchantSearch';
+	import { isPrivateTx, PRIVATE_LABEL } from '$lib/txPrivate.svelte';
+	import Caption from '$lib/components/Caption.svelte';
 	import MonthNavigator from '$lib/components/MonthNavigator.svelte';
 	import BalanceChart, { type ChartAnnotation } from '$lib/components/BalanceChart.svelte';
 	import TransactionRow from '$lib/components/TransactionRow.svelte';
 	import QuickEntryRow from '$lib/components/QuickEntryRow.svelte';
 	import CategoryDonut, { type DonutSlice } from '$lib/components/CategoryDonut.svelte';
-	import BudgetRing from '$lib/components/BudgetRing.svelte';
 	import InsightsCard from '$lib/components/InsightsCard.svelte';
 	import GlanceHero from '$lib/components/GlanceHero.svelte';
+	import FreshnessChip from '$lib/components/FreshnessChip.svelte';
 	import VisitLine from '$lib/components/VisitLine.svelte';
 	import MonthRibbon from '$lib/components/MonthRibbon.svelte';
-	import { buildRibbon } from '$lib/monthRibbon';
-	import { getRecurring, getSchedule } from '$lib/schedule.svelte';
+	import { buildRibbon, ribbonReading } from '$lib/monthRibbon';
+	import { getExpectedPay, getOverdue, getRecurring, getSchedule } from '$lib/schedule.svelte';
+	import { addDays, scheduleTotal } from '$lib/schedule';
+	import { ACCOUNT_DEBIT_KINDS, anySensitive, beforePay } from '$lib/payday';
+	import { monthPace, PACE_ENVELOPES } from '$lib/envelopePace';
+	import { budgetsFor } from '$lib/envelopeCarry.svelte';
 	import { registerVisit } from '$lib/sinceVisit.svelte';
-	import GlanceModeToggle, { type AccueilMode } from '$lib/components/GlanceModeToggle.svelte';
-	import WeatherBadge from '$lib/components/WeatherBadge.svelte';
-	import CashWalletCheck from '$lib/components/CashWalletCheck.svelte';
+	import TodoStrip from '$lib/components/TodoStrip.svelte';
+	import PaydayBar from '$lib/components/PaydayBar.svelte';
+	import ForecastSpark from '$lib/components/ForecastSpark.svelte';
+	import { forecastPrefs, getBalanceForecast, getDailySpendEstimate } from '$lib/balanceForecast.svelte';
+	import SidePanel from '$lib/components/SidePanel.svelte';
+	import { refundsState, setDueDays } from '$lib/refunds.svelte';
 	import { getCashEntries } from '$lib/wallet.svelte';
-	import { avgDailyNet, todayIso } from '$lib/forecast';
+	import { todayIso } from '$lib/forecast';
 	import Skeleton from '$lib/components/Skeleton.svelte';
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import { navigate, pageSnapshot } from '$lib/router.svelte';
@@ -57,13 +71,8 @@
 
 	// 'À venir' card in a separate chunk (gzip budget of the main bundle)
 	const upcomingCard = import('$lib/components/UpcomingCard.svelte');
-	import AnimatedAmount from '$lib/components/AnimatedAmount.svelte';
 
 	/** Dashboard page: asymmetric bento layout (12-column grid ≥1100px). */
-
-	function dayKey(d: Date): string {
-		return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-	}
 
 	/** Confirmed transactions (pending excluded). */
 	const confirmed = $derived(getTransactions().filter((tx) => !isPending(tx)));
@@ -84,7 +93,7 @@
 	 */
 	const months = $derived.by(() => {
 		const flows = confirmedBudget.filter(isBudgetFlow);
-		return [...new Set((flows.length > 0 ? flows : confirmed).map((tx) => monthKeyOf(tx.booking_date)))].sort();
+		return [...new Set((flows.length > 0 ? flows : confirmed).map((tx) => periodKeyOf(tx.booking_date)))].sort();
 	});
 
 	// Selected month: the Budget page's one (budgetState.selectedMonth); defaults to the latest month
@@ -96,19 +105,45 @@
 	});
 
 	/**
-	 * Displayed month (donut, budget health, summary, insights): ‹ › selection or latest month of the
+	 * Displayed month (donut, figures, summary, insights): ‹ › selection or latest month of the
 	 * data.
 	 */
 	const currentMonth = $derived(months.includes(budgetState.selectedMonth) ? budgetState.selectedMonth : (months[months.length - 1] ?? ''));
 
 	/** Flows of the displayed month (budget scope, Kraken/Natixis wealth excluded). */
-	const txOfMonth = $derived(confirmedBudget.filter((tx) => isBudgetFlow(tx) && monthKeyOf(tx.booking_date) === currentMonth));
+	const txOfMonth = $derived(confirmedBudget.filter((tx) => isBudgetFlow(tx) && inPeriod(currentMonth, tx.booking_date)));
 
-	/** Incomplete (current) month: cutoff day, comparisons at the same day of the previous month. */
-	const cutoffDay = $derived(currentMonth ? monthCutoffDay(currentMonth, lastFlowDate(confirmedBudget), todayIso()) : null);
+	/** Last bank operation: the cut-off of a partial month and the days awaiting a statement. */
+	const lastData = $derived(lastFlowDate(confirmedBudget));
+	/** Incomplete month: cutoff day, comparisons at the same day of the previous month. */
+	const cutoffDay = $derived(currentMonth ? monthCutoffDay(currentMonth, lastData, todayIso()) : null);
+	/** The calendar month is over: labelled as the month, never « au N » (a partial import is said by the freshness chip). */
+	const monthClosed = $derived(isMonthClosed(currentMonth, todayIso()));
+	/** Day shown in the « au N » labels: only while the month is running. */
+	const asOfDay = $derived(monthClosed ? null : cutoffDay);
 
 	/** Editorial summary (SPEC v12 §4): computed one-sentence summary of the month. */
-	const summary = $derived(buildEditorialSummary(getBudgetTransactions(), currentMonth, catOf));
+	const summary = $derived(buildEditorialSummary(getBudgetTransactions(), currentMonth, catOf, todayIso(), prevPeriodKeyOf(currentMonth)));
+	/** Magazine caption under the month ribbon (#229): the hero figures written out as one sentence. */
+	const ribbonCaption = $derived.by((): string | null => {
+		if (!currentMonth || isPayPeriodKey(currentMonth) || !summary || summary.sober) return null;
+		const txs = getBudgetTransactions();
+		const spend = monthSpend(txs, currentMonth, catOf);
+		let top: { label: string; amount: number } | null = null;
+		for (const [id, v] of spend.byCategory) if (v > 0 && (!top || v > top.amount)) top = { label: getCategory(id).label, amount: v };
+		const prevKey = shiftMonthKey(currentMonth, -1);
+		const hasPrevious = txs.some((tx) => tx.booking_date.slice(0, 7) === prevKey);
+		return monthCaption({
+			monthName: summary.monthName,
+			closed: summary.closed,
+			cutoffDay: summary.cutoffDay,
+			spent: spend.total,
+			previousSpent: hasPrevious ? monthSpend(txs, prevKey, catOf, summary.cutoffDay).total : null,
+			previousMonthName: hasPrevious ? reportMonthName(prevKey) : null,
+			topCategory: top,
+			biggest: biggestSpend(txs, currentMonth, catOf, (t) => (isPrivateTx(t) ? PRIVATE_LABEL : listLabel(t)))
+		});
+	});
 
 	const accountsView = $derived(getAccountsView());
 
@@ -138,67 +173,22 @@
 	/** Flow → real balance offset: the statement does not contain the opening balance. */
 	const balanceOffset = $derived(Math.round((balance - liquidFlowTotal) * 100) / 100);
 
-	/** Change in % (clamped to ±999 %), undefined without a base. */
-	const pct = (now: number, before: number) =>
-		before !== 0 ? Math.max(-999, Math.min(999, ((now - before) / Math.abs(before)) * 100)) : undefined;
-
 	/**
-	 * KPIs of the DISPLAYED month (before: a rolling 30 days that did not follow ‹ ›, so 'Sorties' and
-	 * 'Dépensé' disagreed). Income/spending per category (totals.ts), change vs the previous month,
-	 * cut at the same day when the month is in progress. Balance: current accounts at the end of the
-	 * displayed month. Also builds the daily cumulative series (income/spending sparklines) and the
-	 * daily current-account balance over the month (carrying the last known balance).
+	 * Figures of the DISPLAYED month: income and spending per category (totals.ts), and the
+	 * current-account balance at the end of the month with its change in € over the month (carrying
+	 * the last known balance). A % on a balance says nothing; the € change does.
 	 */
 	const monthStats = $derived.by(() => {
 		if (!currentMonth) return null;
 		const cur = monthTotals(txOfMonth, currentMonth, catOf);
-		const prevKey = shiftMonthKey(currentMonth, -1);
-		const prev = monthTotals(confirmedBudget, prevKey, catOf, cutoffDay);
-		const days = daysInMonth(currentMonth);
-		const limit = cutoffDay ?? days;
-
-		const inc = new Array<number>(limit).fill(0);
-		const exp = new Array<number>(limit).fill(0);
-		for (const tx of txOfMonth) {
-			const d = Number(tx.booking_date.slice(8, 10));
-			if (d < 1 || d > limit) continue;
-			const kind = flowKind(catOf(tx));
-			if (kind === 'income') inc[d - 1]! += signedAmount(tx);
-			else if (kind === 'expense') exp[d - 1]! -= signedAmount(tx);
-		}
-		let ci = 0;
-		let ce = 0;
-		const incomeSeries = inc.map((v) => Math.round((ci += v) * 100) / 100);
-		const expensesSeries = exp.map((v) => Math.round((ce += v) * 100) / 100);
-
+		const limit = cutoffDay ?? daysInMonth(currentMonth);
 		const byIso = new Map(allChartPoints.map((p) => [p.iso, p.balance]));
-		let bal = allChartPoints.filter((p) => p.iso < `${currentMonth}-01`).at(-1)?.balance ?? allChartPoints[0]?.balance ?? balance;
+		const [periodStart] = periodBoundsOf(currentMonth);
+		let bal = allChartPoints.filter((p) => p.iso < periodStart).at(-1)?.balance ?? allChartPoints[0]?.balance ?? balance;
 		const startBalance = bal;
-		const balanceSeries: number[] = [];
-		for (let d = 1; d <= limit; d++) {
-			bal = byIso.get(`${currentMonth}-${String(d).padStart(2, '0')}`) ?? bal;
-			balanceSeries.push(bal);
-		}
-		const balanceEnd = balanceSeries.at(-1) ?? balance;
-		return {
-			income: cur.income,
-			expenses: cur.expenses,
-			incomeVar: prev.count > 0 ? pct(cur.income, prev.income) : undefined,
-			expensesVar: prev.count > 0 ? pct(cur.expenses, prev.expenses) : undefined,
-			prevLabel: cutoffDay ? `vs le ${cutoffDay} ${monthShort(prevKey)}` : `vs ${monthShort(prevKey)}`,
-			incomeSeries,
-			expensesSeries,
-			balanceSeries,
-			balanceEnd,
-			balanceVar: pct(balanceEnd, startBalance)
-		};
+		for (let d = 1; d <= limit; d++) bal = byIso.get(addDays(periodStart, d - 1)) ?? bal;
+		return { income: cur.income, expenses: cur.expenses, balanceEnd: bal, balanceChange: Math.round((bal - startBalance) * 100) / 100 };
 	});
-
-	/** Short month ('sept.') for comparison labels. */
-	function monthShort(monthKey: string): string {
-		const [y, m] = monthKey.split('-').map(Number);
-		return new Intl.DateTimeFormat('fr-FR', { month: 'short' }).format(new Date(y!, m! - 1, 15));
-	}
 
 	/** The displayed month is the latest of the data: its balance is the CURRENT balance. */
 	const isLatestMonth = $derived(currentMonth === months[months.length - 1]);
@@ -236,28 +226,7 @@
 		}
 	}
 
-	/**
-	 * « Coup d'œil / À fond » (SPEC-DA, Volet A §2), persisted; default glance: the daily answer in
-	 * 3 seconds, the detail one gesture away.
-	 */
-	const MODE_KEY = 'budget:accueil-mode';
-	function loadMode(): AccueilMode {
-		try {
-			return localStorage.getItem(MODE_KEY) === 'deep' ? 'deep' : 'glance';
-		} catch {
-			return 'glance';
-		}
-	}
-	let accueilMode = $state<AccueilMode>(loadMode());
-	function setAccueilMode(m: AccueilMode) {
-		accueilMode = m;
-		try {
-			localStorage.setItem(MODE_KEY, m);
-		} catch {
-		}
-	}
-
-	/** « Vue détaillée » accordion of the glance mode (session only; the mode itself is persisted). */
+	/** « Vue détaillée » accordion (session only): the charts and analysis, one gesture away. */
 	let detailOpen = $state(false);
 	/** The detail canvas mounts on the first opening, then stays mounted (measured tiles, no replay). */
 	let detailMounted = $state(false);
@@ -265,6 +234,17 @@
 		detailOpen = !detailOpen;
 		if (detailOpen) detailMounted = true;
 	}
+
+	/** « À faire » › overdue refunds: unfolds the detail and brings the « À recevoir » block into view. */
+	async function showRefunds() {
+		detailMounted = true;
+		detailOpen = true;
+		await tick();
+		window.setTimeout(() => document.querySelector('[data-block="dashboard-detail:refunds"]')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 320);
+	}
+
+	/** ⚙ panel of the page (refund alert delay). */
+	let settingsOpen = $state(false);
 	/** The point just before the window gives the opening balance. */
 	const chartPoints = $derived.by(() => {
 		const days = RANGES.find((r) => r.key === chartRangeKey)?.days ?? 0;
@@ -280,7 +260,7 @@
 	/** Recent operations OF THE DISPLAYED MONTH (+ pending ones), most recent first; cash spends included, portage entries left out. */
 	const recent = $derived(
 		[...getTransactions(), ...getCashEntries()]
-			.filter((tx) => (isPending(tx) && !isPlannedInstalment(tx)) || (!isPending(tx) && monthKeyOf(tx.booking_date) === currentMonth))
+			.filter((tx) => (isPending(tx) && !isPlannedInstalment(tx)) || (!isPending(tx) && inPeriod(currentMonth, tx.booking_date)))
 			.sort((a, b) => {
 				if (isPending(a) !== isPending(b)) return isPending(a) ? -1 : 1;
 				return b.booking_date.localeCompare(a.booking_date);
@@ -288,17 +268,9 @@
 			.slice(0, 15)
 	);
 
-	/** Spending of the month per category (donut + budget health). */
-	const spentByCategory = $derived.by(() => {
-		const totals = new Map<CategoryId, number>();
-		for (const tx of txOfMonth) {
-			const id = categorize(tx, budgetState.overrides, undefined, getMerchantCategoryMap());
-			const spend = spendAmount(tx, id);
-			if (spend === null) continue;
-			totals.set(id, (totals.get(id) ?? 0) + spend);
-		}
-		return totals;
-	});
+	/** Spent amount of the month (monthSpend: the same figure as the KPI, the insights and the Budget page). */
+	const spend = $derived(monthSpend(txOfMonth, currentMonth, catOf));
+	const spentByCategory = $derived(spend.byCategory);
 
 	/** A category with a net refund (≤ 0) gets no share: it made the arcs overlap. */
 	const donut = $derived.by((): DonutSlice[] => {
@@ -311,6 +283,8 @@
 			.sort((a, b) => b.value - a.value);
 	});
 	const donutTotal = $derived(donut.reduce((sum, s) => sum + s.value, 0));
+	/** Centre of the donut: the month's net spending; refunds above a category's spending are told in its tooltip. */
+	const donutCenterTip = $derived(spend.refunded > 0 ? `${formatEUR(spend.total)} dépensés, après ${formatEUR(spend.refunded)} remboursés hors des parts` : '');
 
 	// ---- Donut drill-down (SPEC v11 §3): category → subcategories ----
 	/** Detailed category (local state, no route). */
@@ -377,15 +351,15 @@
 	 */
 	const donutView = $derived.by(() => {
 		if (!drilled) {
-			return { slices: donut, total: donutTotal, centerLabel: 'Dépensé', title: 'Dépenses du mois par catégorie' };
+			return { slices: donut, total: donutTotal, centerValue: spend.total, centerTip: donutCenterTip, centerLabel: 'Dépensé', title: 'Dépenses du mois par catégorie' };
 		}
 		const cat = getCategory(drilled);
-		const spend = subSpendByCategory.get(drilled) ?? new Map<string | null, number>();
-		const named = [...spend.entries()]
+		const subSpend = subSpendByCategory.get(drilled) ?? new Map<string | null, number>();
+		const named = [...subSpend.entries()]
 			.filter(([k, v]) => k !== null && v > 0)
 			.map(([subId, v]) => ({ subId: subId as string, value: Math.round(v * 100) / 100 }))
 			.sort((a, b) => b.value - a.value);
-		const otherTotal = Math.round((spend.get(null) ?? 0) * 100) / 100;
+		const otherTotal = Math.round((subSpend.get(null) ?? 0) * 100) / 100;
 		const colors = subColorLadder(cat.color, named.length);
 		const slices: DonutSlice[] = named.map((s, i) => ({
 			id: s.subId,
@@ -397,14 +371,13 @@
 			slices.push({ id: 'autres', label: 'Autres', value: otherTotal, color: 'color-mix(in srgb, var(--debit) 40%, transparent)' });
 		}
 		const total = Math.round(slices.reduce((sum, s) => sum + s.value, 0) * 100) / 100;
-		return { slices, total, centerLabel: cat.label, title: `${cat.label} — détail` };
+		return { slices, total, centerValue: total, centerTip: '', centerLabel: cat.label, title: `${cat.label} — détail` };
 	});
 
 	/** ISO bounds of the displayed month (Transactions filter). */
 	function monthBounds(m: string): { from: string; to: string } {
-		const [y, mm] = m.split('-').map(Number);
-		const last = new Date(y!, mm!, 0).getDate();
-		return { from: `${m}-01`, to: `${m}-${String(last).padStart(2, '0')}` };
+		const [from, to] = periodBoundsOf(m);
+		return { from, to };
 	}
 
 	/**
@@ -474,12 +447,8 @@
 		];
 	}
 
-	/** Budget health: share of the overall budget consumed this month. */
-	const health = $derived.by(() => {
-		const totalBudget = Object.values(budgetState.budgets).reduce((sum, v) => sum + (v ?? 0), 0);
-		const ratio = totalBudget > 0 ? donutTotal / totalBudget : 0;
-		return { totalBudget, ratio, over: ratio > 1 };
-	});
+	/** Expense envelopes of the month (same budget as the Budget page). */
+	const budgetTotal = $derived(expenseBudgetTotal(budgetsFor(currentMonth)));
 
 	/**
 	 * Insight: largest expense of the month (a transfer to the savings account is not 'the largest
@@ -502,8 +471,8 @@
 
 	/**
 	 * Automatic chart annotations: salary (teal, largest credit of the current month) + largest
-	 * expense of the month (amber), with a short, bounded merchant label (the chart adds the signed
-	 * amount, same shape as 'Salaire'; a chart annotation is not a statement line).
+	 * expense of the month (amber) under its category (the chart adds the signed amount, same shape
+	 * as 'Salaire'; a chart annotation is not a statement line).
 	 */
 	const chartAnnotations = $derived.by((): ChartAnnotation[] => {
 		const out: ChartAnnotation[] = [];
@@ -516,10 +485,7 @@
 		if (salary) {
 			out.push({ iso: salary.booking_date, kind: 'salary', label: 'Salaire', amount: signedAmount(salary) });
 		}
-		if (biggest) {
-			const label = truncateLabel(merchantLabel(biggest.tx.remittance_information) || biggest.category.label, 22);
-			out.push({ iso: biggest.tx.booking_date, kind: 'expense', label, amount: biggest.amount });
-		}
+		if (biggest) out.push({ iso: biggest.tx.booking_date, kind: 'expense', label: biggest.category.label, amount: biggest.amount });
 		return out;
 	});
 
@@ -532,102 +498,105 @@
 		return `du ${fmt.format(first.date)} au ${fmt.format(last.date)}`;
 	});
 
-	/** Detected accounts (register ∪ imports); bento card hidden when demo only. */
-	// ---- Kraken card cashback (CSV ledger, v14 §E.3) ----
-	const cashback = $derived.by(() => {
-		const entries = Object.entries(krakenLedgerState.ledger.cashbackTotal).filter(([, qty]) => qty > 0);
-		if (entries.length === 0) return null;
-		const [symbol, qty] = entries.sort((a, b) => b[1] - a[1])[0]!;
-		const quote = krakenState.prices[symbol];
-		return { symbol, qty, eur: quote ? qty * quote.price : undefined };
-	});
-	const cashbackCount = $derived(krakenLedgerState.ledger.cashbackCount);
-
-	/** EUR valuation of the cashback with Kraken public prices (cached, non-fatal). */
-	onMount(() => {
-		if (cashback) void refreshPrices();
-	});
-
-	const accountsTotal = $derived(Math.round(accountsView.reduce((sum, a) => sum + a.balance, 0) * 100) / 100);
-
-	/** Compact split by type: '1 courant · 1 livret · 1 crédit'. */
-	const accountsBreakdown = $derived.by((): string => {
-		const LABELS: [AccountKind, string, string][] = [
-			['courant', 'courant', 'courants'],
-			['livret', 'livret', 'livrets'],
-			['pret', 'crédit', 'crédits'],
-			['crypto', 'crypto', 'cryptos'],
-			['autre', 'autre', 'autres']
-		];
-		return LABELS.map(([kind, one, many]) => {
-			const n = accountsView.filter((a) => a.kind === kind).length;
-			return n > 0 ? `${n} ${n > 1 ? many : one}` : '';
-		})
-			.filter((s) => s !== '')
-			.join(' · ');
-	});
-
-	/**
-	 * End-of-month projection: daily extension from the last real point up to the last day of the
-	 * current data month, using the average daily net flow of the CURRENT ACCOUNTS over the last 90
-	 * days (same scope as the curve: a monthly transfer to Kraken or the savings account really leaves
-	 * the account).
-	 */
-	const projection = $derived.by((): BalancePoint[] => {
-		const pts = chartPoints;
-		if (pts.length < 2 || !currentMonth) return [];
-		const last = pts[pts.length - 1]!;
-		const [y, m] = currentMonth.split('-').map(Number);
-		const endOfMonth = new Date(y!, m!, 0);
-		const lastDate = new Date(`${last.iso}T12:00:00`);
-		const remaining = Math.round((endOfMonth.getTime() - lastDate.getTime()) / 86_400_000);
-		if (remaining < 1 || remaining > 45) return [];
-		const avgNet = avgDailyNet(liquidConfirmed, last.iso);
-		const out: BalancePoint[] = [];
-		for (let d = 1; d <= remaining; d++) {
-			const date = new Date(lastDate);
-			date.setDate(date.getDate() + d);
-			out.push({ date, iso: dayKey(date), balance: Math.round((last.balance + avgNet * d) * 100) / 100 });
-		}
-		return out;
-	});
-
 	/**
 	 * « Fil du mois »: spending of the days gone by, debits of the schedule and recurring income
 	 * expected on the days to come (a past month shows only what happened).
 	 */
-	const RIBBON_KINDS = new Set(['debit', 'loan', 'tax', 'car']);
+	const RIBBON_KINDS = ACCOUNT_DEBIT_KINDS;
 	const ribbon = $derived.by(() => {
 		if (!currentMonth) return [];
 		const today = todayIso();
-		const ahead = currentMonth >= today.slice(0, 7);
+		const ahead = !periodEnded(currentMonth, today);
 		const expectedIncome = ahead
 			? getRecurring()
 					.filter((r) => r.kind === 'credit' && r.active && r.categoryId === 'revenus')
 					.map((r) => ({ date: r.nextDate, label: r.label, amount: r.amount }))
 			: [];
 		const due = ahead ? getSchedule(45).filter((i) => RIBBON_KINDS.has(i.kind)) : [];
-		return buildRibbon({ month: currentMonth, today, txs: confirmedBudget, catOf, due, expectedIncome });
+		return buildRibbon({ month: currentMonth, today, txs: confirmedBudget, catOf, due, expectedIncome, lastData });
 	});
 	const RIBBON_ELEMENTS: BlockElement[] = [{ id: 'legende', label: 'Légende et totaux' }];
 
-	/** End of the projection ('solde projeté' insight: same source as the curve). */
-	const projectionEnd = $derived(projection.length > 0 ? { balance: projection[projection.length - 1]!.balance, endIso: projection[projection.length - 1]!.iso } : null);
+	/**
+	 * The two lines of the month chart: cumulative spending day by day of the displayed month and of
+	 * the previous one (the series the hero sentence compares at the cut-off day), aligned on the day
+	 * of the month.
+	 */
+	const monthLines = $derived.by(() => {
+		if (!currentMonth) return null;
+		const prevKey = prevPeriodKeyOf(currentMonth);
+		const hasPrevious = confirmedBudget.some((tx) => isBudgetFlow(tx) && inPeriod(prevKey, tx.booking_date));
+		return {
+			current: dailyCumulativeSpend(confirmedBudget, currentMonth, catOf),
+			previous: hasPrevious ? dailyCumulativeSpend(confirmedBudget, prevKey, catOf) : null,
+			previousName: reportMonthName(prevKey)
+		};
+	});
+	/** Day of the month chart under the pointer (0-based): the hero sentence is read at that day; kept out of every calculation. */
+	let ribbonDay = $state<number | null>(null);
+	const heroReading = $derived.by(() => {
+		if (ribbonDay === null || !monthLines) return null;
+		const at = ribbonReading(ribbon, monthLines.current, monthLines.previous, ribbonDay);
+		return at.cumulative === null ? null : { day: ribbonDay + 1, spent: at.cumulative, previous: at.previous, previousName: monthLines.previousName };
+	});
 
 	/**
-	 * Customisable Dashboard blocks (default order: the KPI row, then recent, balance, donut,
-	 * savings, insights, upcoming, refunds, precaution, comptes, notes), split over three canvases
-	 * (SPEC-DA, Volet A §2). Each block stays in the same canvas whatever the mode, so its tile
-	 * choices stay valid: the KPI row keeps the historical 'dashboard' namespace, the glance grid
-	 * answers the day (recent operations, next deadlines) under the « Ce mois » rule, and the
-	 * detail grid holds the charts and analysis — inline in deep mode, under the « Vue détaillée »
-	 * accordion in glance mode.
+	 * Customisable Dashboard blocks, split over three canvases (SPEC-DA, Volet A §2): the figures
+	 * keep the historical 'dashboard' namespace, the glance grid answers the day (month ribbon,
+	 * recent operations, next deadlines) under the « Ce mois » rule, and the detail grid holds the
+	 * charts and analysis under the « Vue détaillée » accordion.
 	 */
 	const KPI_BLOCKS = DASHBOARD_KPI_BLOCKS;
 	const MAIN_BLOCKS = DASHBOARD_MAIN_BLOCKS;
 	const DETAIL_BLOCKS = DASHBOARD_DETAIL_BLOCKS;
 	/** The palette's page commands act on the detail grid once it is on screen, else on « Ce mois ». */
-	const detailShown = $derived(accueilMode === 'deep' || detailOpen);
+	const detailShown = $derived(detailOpen);
+
+	/** Expense envelopes of the month against the one « dépensé »: what is left, or the overrun. */
+	const budgetLeft = $derived(budgetTotal > 0 ? Math.round((budgetTotal - spend.total) * 100) / 100 : null);
+	/** While the calendar month runs on fresh data: what the variable envelopes still allow per day (monthPace, as on Budget). */
+	const perDay = $derived.by(() => {
+		const pace = currentMonth ? monthPace({ month: currentMonth, today: todayIso(), lastDataIso: lastData, budgets: budgetsFor(currentMonth), spent: spentByCategory, variable: PACE_ENVELOPES }) : null;
+		return pace?.kind === 'allowance' && pace.left > 0 ? { amount: pace.perDay, until: isPayPeriodKey(currentMonth) ? formatPayDay(pace.lastDate) : pace.lastDay } : null;
+	});
+	const budgetTitle = $derived(
+		budgetLeft === null
+			? ''
+			: `${formatEUR(spend.total)} dépensés sur ${formatEUR(budgetTotal)} d'enveloppes${asOfDay ? ` au ${asOfDay}` : ''}${perDay ? `\n≈ ${formatEUR(perDay.amount)} par jour jusqu'au ${perDay.until} sur les enveloppes variables` : ''}`
+	);
+
+	/** Scheduled debits that leave the current account (the ribbon's kinds). */
+	const accountDebits = $derived(getSchedule(62).filter((i) => RIBBON_KINDS.has(i.kind)));
+	/** Next expected pay, from the regular monthly income (null: nothing reliable). */
+	const nextPay = $derived(getExpectedPay());
+	/** « Avant la paie »: the debits until the pay, the late ones still to leave included, and what the balance keeps by then. */
+	const payPlan = $derived(nextPay ? beforePay(balance, [...getOverdue().filter((i) => RIBBON_KINDS.has(i.kind)), ...accountDebits], todayIso(), nextPay) : null);
+	/**
+	 * The bar needs a real balance: a declared one (not cumulative flows) from recent data. Old data
+	 * leaves the debits between the statement and today unknown, so the bar waits for an import.
+	 */
+	const payBarShown = $derived(!!payPlan && payPlan.days >= 1 && liquidIds !== null && !dataFreshness(lastData, todayIso())?.stale);
+	/** Without a reliable pay date: the debits of the next 30 days. */
+	const within30 = $derived(accountDebits.filter((i) => i.date <= addDays(todayIso(), 30) && i.amount !== undefined));
+	/** Month name alone, lower case, for « en octobre ». */
+	const monthName = (key: string) => formatMonth(key).split(' ')[0]!.toLowerCase();
+	/** « en octobre », « au 12 », « ce mois »; for a pay period « depuis / sur la paie du 29 oct. ». */
+	const periodWord = (key: string, closed: boolean, asOf: number | null) => (isPayPeriodKey(key) ? periodPhrase(key, closed, monthName) : closed ? `en ${monthName(key)}` : asOf ? `au ${asOf}` : 'ce mois');
+	const shortDate = (iso: string) => new Date(`${iso}T12:00:00`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+	/** Projected balance day by day (balanceForecast.svelte.ts): its low point under the « Avant la paie » figure. */
+	const forecast = $derived(getBalanceForecast());
+	const forecastTitle = $derived(
+		forecast
+			? `Solde prévu jour par jour jusqu'au ${shortDate(forecast.to)} : prélèvements, crédits et paie attendus${forecastPrefs.spend ? `, dépenses du quotidien ≈ ${formatEUR(getDailySpendEstimate())} par jour comprises` : ', hors dépenses du quotidien'}${forecast.beforePay ? `\nLa veille de la paie : ${sensitiveEUR(forecast.beforePay.balance)}` : ''}\nLe détail jour par jour est sur l'échéancier`
+			: ''
+	);
+
+	/** Tooltip of the balance figure: its scope, then what moved it this month. */
+	const balanceTitle = $derived(
+		`${liquidIds ? `Compte${liquidIds.size > 1 ? 's' : ''} courant${liquidIds.size > 1 ? 's' : ''}, au dernier relevé` : 'Cumul des opérations importées'}${
+			monthStats ? `\nEntrées ${sensitiveEUR(monthStats.income)} · sorties ${sensitiveEUR(monthStats.expenses)} ${periodWord(currentMonth, monthClosed, asOfDay)}` : ''
+		}`
+	);
 
 	/** Height left to the balance chart under its header when its tile has a set height. */
 	let balanceArea = $state(0);
@@ -641,28 +610,20 @@
 	}
 
 	/** Optional elements of each Dashboard block (user can hide them). */
-	const STAT_ELEMENTS: BlockElement[] = [
-		{ id: 'variation', label: 'Variation' },
-		{ id: 'courbe', label: 'Mini-courbe' }
-	];
-	const BUDGET_KPI_ELEMENTS: BlockElement[] = [
-		{ id: 'montants', label: 'Dépensé / budget' },
-		{ id: 'anneau', label: 'Anneau' }
+	const FIGURES_ELEMENTS: BlockElement[] = [
+		{ id: 'variation', label: 'Variation du solde sur le mois' },
+		{ id: 'paie', label: 'Barre « Avant la paie »' }
 	];
 	const BALANCE_ELEMENTS: BlockElement[] = [
 		{ id: 'periodes', label: 'Choix de la période' },
 		{ id: 'legende', label: 'Légende' },
-		{ id: 'projection', label: 'Projection fin de mois' },
 		{ id: 'reperes', label: 'Repères des grosses opérations' }
 	];
 	const DONUT_ELEMENTS: BlockElement[] = [
 		{ id: 'legende', label: 'Liste des catégories' },
 		{ id: 'total', label: 'Total au centre' }
 	];
-	const SAVINGS_ELEMENTS: BlockElement[] = [
-		{ id: 'jauge', label: "Jauge de l'objectif" },
-		{ id: 'rythme', label: 'Projection fin de mois' }
-	];
+	const SAVINGS_ELEMENTS: BlockElement[] = [{ id: 'jauge', label: "Jauge de l'objectif" }];
 	const RECENT_ELEMENTS: BlockElement[] = [
 		{ id: 'date', label: 'Date' },
 		{ id: 'categorie', label: 'Catégorie' },
@@ -674,21 +635,24 @@
 		{ id: 'courbe', label: 'Courbe du mois vs mois précédent' },
 		{ id: 'rapport', label: 'Bouton « Rapport du mois »' }
 	];
-	const REFUNDS_ELEMENTS: BlockElement[] = [{ id: 'reglage', label: 'Délai avant alerte' }];
-	const EMERGENCY_ELEMENTS: BlockElement[] = [{ id: 'detail', label: 'Détail du calcul' }];
 	const UPCOMING_ELEMENTS: BlockElement[] = [
-		{ id: 'total', label: 'Total à 30 jours' },
+		{ id: 'total', label: 'Total à 30 jours', default: false },
 		{ id: 'liste', label: 'Prochaines échéances' },
-		{ id: 'fiabilite', label: 'Indice de fiabilité' }
-	];
-	const ACCOUNTS_ELEMENTS: BlockElement[] = [
-		{ id: 'cashback', label: 'Cashback carte Kraken' },
-		{ id: 'comptes', label: 'Résumé des comptes' }
+		{ id: 'fiabilite', label: 'Échéances incertaines estompées' }
 	];
 	const NOTES_ELEMENTS: BlockElement[] = [
 		{ id: 'statut', label: "Heure d'enregistrement" },
 		{ id: 'compteur', label: 'Nombre de mots' }
 	];
+
+	/** The Bloc-notes shows once it holds text (empty, it was 200 px of blank); the palette still opens it. */
+	const hasNotes = (() => {
+		try {
+			return String(JSON.parse(localStorage.getItem('budget:notes') ?? 'null')?.text ?? '').trim() !== '';
+		} catch {
+			return false;
+		}
+	})();
 
 	/**
 	 * The command palette opens the Bloc-notes fullscreen by its historical key ('dashboard:notes');
@@ -707,6 +671,14 @@
 	 * Bloc-notes block starts stored (out of the tiles, in the « blocs rangés » chip of the detail
 	 * canvas); the section is then marked expanded.
 	 */
+	/** The former « Coup d'œil / À fond » switch is gone: its saved choice goes too. */
+	onMount(() => {
+		try {
+			localStorage.removeItem('budget:accueil-mode');
+		} catch {
+		}
+	});
+
 	onMount(() => {
 		if (!isSectionCollapsed('notes')) return;
 		storeByDefault('dashboard-detail', 'notes');
@@ -734,26 +706,39 @@
 		<div class="sm:col-span-2 lg:col-span-4"><Skeleton h={310} rounded={8} /></div>
 	</div>
 {:else}
-	<!-- Editorial hero (SPEC-DA, Volet A §1): dateline kicker, the month as the title, the computed
-	     summary sentence (SPEC v12 §4) as the hero line; the mode switch sits with the controls -->
-	<header class="mb-4 flex flex-wrap items-start justify-between gap-3">
-		<div class="min-w-0">
-			<GlanceHero title={currentMonth ? formatMonth(currentMonth) : 'Accueil'} summary={currentMonth ? summary : null} />
+	<!-- Editorial hero (SPEC-DA, Volet A §1): dateline and weather, the month as the title with its
+	     ‹ › arrows, the computed summary sentence (SPEC v12 §4), then what there is to do -->
+	<header class="mb-3 flex flex-wrap items-start justify-between gap-3">
+		<div class="min-w-0 flex-[1_1_20rem] space-y-2">
+			<GlanceHero title={currentMonth ? formatPeriodLong(currentMonth) : 'Accueil'} summary={currentMonth ? summary : null} closed={monthClosed} reading={heroReading}>
+				{#snippet aside()}
+					{#if months.length > 1}<MonthNavigator {months} arrows />{/if}
+				{/snippet}
+			</GlanceHero>
 			<!-- What changed since the previous visit, nothing when nothing did -->
 			<VisitLine />
+			<TodoStrip onRefunds={showRefunds} />
 		</div>
-		<div class="flex flex-wrap items-center gap-3">
-			<!-- Honesty check of the cash wallet, nothing unless a check is due -->
-			<CashWalletCheck />
-			<!-- Today's weather of the chosen town (Réglages › Météo), nothing until one is chosen -->
-			<WeatherBadge />
-			<GlanceModeToggle mode={accueilMode} onchange={setAccueilMode} />
-			{#if months.length > 1}
-				<!-- ‹ month › navigation: same selection as the Budget page -->
-				<MonthNavigator {months} />
-			{/if}
+		<div class="page-tools flex max-w-full shrink-0 flex-wrap items-center gap-2">
+			<WeeklyReviewPill />
+			<CultureRequestPill />
+			<FreshnessChip />
+			<button type="button" class="icon-btn" class:icon-on={settingsOpen} title="Réglages de l'accueil : alerte des remboursements" aria-label="Réglages" aria-expanded={settingsOpen} data-panel-toggle onclick={() => (settingsOpen = !settingsOpen)}>
+				<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1" /></svg>
+			</button>
 		</div>
 	</header>
+
+	<SidePanel open={settingsOpen} title="Réglages Accueil" onClose={() => (settingsOpen = false)} width={360} closeOutside>
+		<div class="grid gap-2 text-[12px]">
+			<h2 class="label-xs">Remboursements</h2>
+			<label class="flex items-center gap-1.5">
+				Alerte après
+				<input type="text" inputmode="numeric" class="input-surface tabular w-12 !px-1.5 !py-0.5 text-right text-xs" value={String(refundsState.dueDays)} aria-label="Jours avant l'alerte" onchange={(e) => setDueDays(Number((e.target as HTMLInputElement).value))} />
+				jours sans remboursement
+			</label>
+		</div>
+	</SidePanel>
 
 	{#if confirmed.length === 0}
 		<!-- No data: a single welcome card, not an empty bento -->
@@ -771,94 +756,59 @@
 			</p>
 		</div>
 	{:else}
-	<!-- Bento: asymmetric 12-column grid (vertical stack on mobile); every block is customisable.
-	     The KPI row is its own canvas so the « Ce mois » rule sits between it and the grid. -->
+	<!-- The three figures: balance, what the envelopes leave, what leaves before the pay; the
+	     « Avant la paie » bar under them when the balance is a real, recent one -->
+	<MonthTasks />
 	<TileCanvas page="dashboard" defaults={KPI_BLOCKS} primary={false}>
 		{#each orderedIds('dashboard', KPI_BLOCKS) as id (id)}
-			{#if id === 'kpi-solde'}
-				<!-- Current accounts only: savings and loans are on Patrimoine -->
-				<Block page="dashboard" {id} defaults={KPI_BLOCKS} title={isLatestMonth ? 'Solde actuel' : 'Solde fin de mois'} size="XS" elements={STAT_ELEMENTS} bare>
-					{#snippet children(show, _size, box)}
-						<div style={box ? `height: ${box.h}px;` : ''}>
-							<StatCard
-								fill={!!box}
-								sensitive
-								label={isLatestMonth ? 'Solde actuel' : 'Solde fin de mois'}
-								value={monthStats?.balanceEnd ?? balance}
-								variation={show('variation') ? monthStats?.balanceVar : undefined}
-								variationLabel="sur le mois"
-								hint={liquidIds ? `compte${liquidIds.size > 1 ? 's' : ''} courant${liquidIds.size > 1 ? 's' : ''}` : 'cumul des opérations'}
-								sparkline={show('courbe') ? monthStats?.balanceSeries : undefined}
-								stagger={0}
-							/>
-						</div>
-					{/snippet}
-				</Block>
-			{:else if id === 'kpi-entrees'}
-				<Block page="dashboard" {id} defaults={KPI_BLOCKS} title={cutoffDay ? `Entrées au ${cutoffDay}` : 'Entrées du mois'} size="XS" elements={STAT_ELEMENTS} bare>
-					{#snippet children(show, _size, box)}
-						<div style={box ? `height: ${box.h}px;` : ''}>
-							<StatCard
-								fill={!!box}
-								sensitive
-								label={cutoffDay ? `Entrées au ${cutoffDay}` : 'Entrées du mois'}
-								value={monthStats?.income ?? 0}
-								variation={show('variation') ? monthStats?.incomeVar : undefined}
-								variationLabel={monthStats?.prevLabel}
-								sparkline={show('courbe') ? monthStats?.incomeSeries : undefined}
-								stagger={60}
-							/>
-						</div>
-					{/snippet}
-				</Block>
-			{:else if id === 'kpi-sorties'}
-				<Block page="dashboard" {id} defaults={KPI_BLOCKS} title={cutoffDay ? `Sorties au ${cutoffDay}` : 'Sorties du mois'} size="XS" elements={STAT_ELEMENTS} bare>
-					{#snippet children(show, _size, box)}
-						<div style={box ? `height: ${box.h}px;` : ''}>
-							<StatCard
-								fill={!!box}
-								label={cutoffDay ? `Sorties au ${cutoffDay}` : 'Sorties du mois'}
-								value={monthStats?.expenses ?? 0}
-								variation={show('variation') ? monthStats?.expensesVar : undefined}
-								variationLabel={monthStats?.prevLabel}
-								favorableUp={false}
-								sparkline={show('courbe') ? monthStats?.expensesSeries : undefined}
-								stagger={120}
-							/>
-						</div>
-					{/snippet}
-				</Block>
-			{:else if id === 'kpi-budget'}
-				<!-- Budget health: % of the overall budget consumed this month -->
-				<Block page="dashboard" {id} defaults={KPI_BLOCKS} title="Budget consommé" size="XS" elements={BUDGET_KPI_ELEMENTS} bare>
-					{#snippet children(show, _size, box)}
-						<div class="card card-lift hero-in-1 p-4" style={box ? `height: ${box.h}px;` : ''}>
-							<div class="flex items-start justify-between gap-3">
-								<div class="min-w-0">
-									<p class="label-xs">Budget consommé</p>
-									<p class="stat-amount mt-1">
-										<AnimatedAmount value={health.ratio * 100} format={(v) => `${Math.round(v)} %`} />
+			{#if id === 'figures'}
+				<Block page="dashboard" {id} defaults={KPI_BLOCKS} title="Chiffres clés" size="XL" elements={FIGURES_ELEMENTS} class="hero-in-1">
+					{#snippet children(show)}
+						<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+							<div class="min-w-0" title={balanceTitle}>
+								<p class="meta-xs">{isLatestMonth ? 'Solde actuel' : 'Solde fin de mois'}</p>
+								<p class="stat-amount mt-0.5"><LeadAmount value={monthStats?.balanceEnd ?? balance} sensitive /></p>
+								{#if show('variation') && monthStats && monthStats.balanceChange !== 0}
+									<p class="meta-xs tabular mt-1" style={monthStats.balanceChange > 0 ? 'color: var(--gain);' : ''}>
+										{monthStats.balanceChange > 0 ? '+' : '−'}{sensitiveEUR(Math.abs(monthStats.balanceChange))} {periodWord(currentMonth, monthClosed, null)}
 									</p>
-									{#if show('montants')}
-										<p class="meta-xs mt-1">
-											{formatEUR(donutTotal)} / {formatEUR(health.totalBudget)} ce mois
-										</p>
+								{/if}
+							</div>
+							<div class="min-w-0" title={budgetTitle}>
+								{#if budgetLeft !== null}
+									<p class="meta-xs">{budgetLeft < 0 ? 'Budget dépassé' : monthClosed ? 'Sous le budget' : 'Reste du budget'}</p>
+									<p class="stat-amount mt-0.5" style={budgetLeft < 0 ? 'color: var(--amber);' : ''}><LeadAmount value={Math.abs(budgetLeft)} /></p>
+									<p class="meta-xs tabular mt-1">sur {formatEUR(budgetTotal)}</p>
+								{:else}
+									<p class="meta-xs">{asOfDay ? `Dépensé au ${asOfDay}` : 'Dépensé'}</p>
+									<p class="amount-md tabular mt-1">{formatEUR(spend.total)}</p>
+									<p class="meta-xs mt-1">aucune enveloppe</p>
+								{/if}
+							</div>
+							<div class="min-w-0" title={payPlan ? `Prélèvements prévus du ${shortDate(payPlan.from)} au ${shortDate(payPlan.pay.date)}, jour de la paie compris` : 'Prélèvements prévus sous 30 jours : aucune paie régulière détectée'}>
+								{#if payPlan}
+									<p class="meta-xs">Avant la paie · {shortDate(payPlan.pay.date)}</p>
+									<p class="stat-amount mt-0.5"><LeadAmount value={payPlan.total} sensitive={anySensitive(payPlan.debits)} /></p>
+									{#if forecast}
+										<button type="button" class="mt-1 flex cursor-pointer items-center gap-2 text-left" title={forecastTitle} onclick={() => navigate('/echeancier')}>
+											<ForecastSpark {forecast} />
+											<span class="meta-xs tabular whitespace-nowrap" style={forecast.low.balance < 0 ? 'color: var(--amber);' : ''}>plus bas : {sensitiveEUR(forecast.low.balance)} le {shortDate(forecast.low.date)}</span>
+										</button>
+									{:else}
+										<p class="meta-xs mt-1">{payPlan.debits.length} prélèvement{payPlan.debits.length > 1 ? 's' : ''}</p>
 									{/if}
-								</div>
-								{#if show('anneau')}
-									<BudgetRing
-										ratio={health.ratio}
-										color={health.over ? 'var(--accent-2)' : 'var(--accent)'}
-										size={56}
-										stroke={6}
-										delay={180}
-										over={health.over}
-									>
-										{`${Math.round(health.ratio * 100)} %`}
-									</BudgetRing>
+								{:else}
+									<p class="meta-xs">Prélèvements sous 30 jours</p>
+									<p class="amount-md tabular mt-1">{within30.some((i) => i.sensitive) ? sensitiveEUR(scheduleTotal(within30)) : formatEUR(scheduleTotal(within30))}</p>
+									<p class="meta-xs mt-1">{within30.length} échéance{within30.length > 1 ? 's' : ''}</p>
 								{/if}
 							</div>
 						</div>
+						{#if show('paie') && payBarShown && payPlan}
+							<div class="mt-3 border-t pt-3" style="border-color: var(--border-subtle);">
+								<PaydayBar plan={payPlan} />
+							</div>
+						{/if}
 					{/snippet}
 				</Block>
 			{/if}
@@ -872,12 +822,22 @@
 		{#each orderedIds('dashboard-main', MAIN_BLOCKS) as id (id)}
 			{#if id === 'ribbon'}
 				<Block page="dashboard-main" {id} defaults={MAIN_BLOCKS} title="Fil du mois" size="XL" sizes={['L', 'XL']} elements={RIBBON_ELEMENTS} class="hero-in-3">
-					{#snippet children(show)}
-						<MonthRibbon days={ribbon} showLegend={show('legende')} />
+					{#snippet children(show, _size, box)}
+						<MonthRibbon
+							days={ribbon}
+							showLegend={show('legende')}
+							cumulative={monthLines?.current ?? []}
+							previous={monthLines?.previous ?? null}
+							previousName={monthLines?.previousName ?? ''}
+							pay={nextPay}
+							height={box ? Math.max(72, Math.round(box.h - 46)) : 120}
+							onday={(i) => (ribbonDay = i)}
+						/>
+						<Caption text={ribbonCaption} variant="lede" />
 					{/snippet}
 				</Block>
 			{:else if id === 'recent'}
-				<Block page="dashboard-main" {id} defaults={MAIN_BLOCKS} title="Transactions récentes" size="L" sizes={['M', 'L', 'XL']} elements={RECENT_ELEMENTS} class="hero-in-3">
+				<Block page="dashboard-main" {id} defaults={MAIN_BLOCKS} title="Transactions récentes" size="M" sizes={['M', 'L', 'XL']} elements={RECENT_ELEMENTS} class="hero-in-3">
 					{#snippet children(show)}
 						<div class="mb-3 flex items-center justify-between gap-3">
 							<h2 class="label-xs">Transactions récentes</h2>
@@ -887,10 +847,10 @@
 								</a>
 							{/if}
 						</div>
-						<div class="divide-y divide-[var(--border-subtle)]">
+						<div class="rows divide-y divide-[var(--border-subtle)]">
 							<QuickEntryRow compact />
 							{#each recent.slice(0, show('plus') ? 12 : 6) as tx (txKey(tx))}
-								<div use:contextActions={() => recentActions(tx)}>
+								<div class="row" use:contextActions={() => recentActions(tx)}>
 									<TransactionRow {tx} compact showDate={show('date')} showCategory={show('categorie')} />
 								</div>
 							{/each}
@@ -898,7 +858,7 @@
 					{/snippet}
 				</Block>
 			{:else if id === 'upcoming'}
-				<Block page="dashboard-main" {id} defaults={MAIN_BLOCKS} title="Échéances à venir" size="L" sizes={['M', 'L', 'XL']} elements={UPCOMING_ELEMENTS} class="hero-in-3">
+				<Block page="dashboard-main" {id} defaults={MAIN_BLOCKS} title="Échéances à venir" size="M" sizes={['S', 'M', 'L', 'XL']} elements={UPCOMING_ELEMENTS} class="hero-in-3">
 					{#snippet children(show)}
 						<div class="@container">
 							{#await upcomingCard}
@@ -913,8 +873,7 @@
 		{/each}
 	</TileCanvas>
 
-	<!-- Detail grid (charts and analysis): inline in deep mode, under the « Vue détaillée »
-	     accordion in glance mode. One snippet, rendered at a single place at a time. -->
+	<!-- Detail grid (charts and analysis), under the « Vue détaillée » accordion -->
 	{#snippet detailCanvas()}
 		<TileCanvas page="dashboard-detail" defaults={DETAIL_BLOCKS} primary={detailShown}>
 			{#each orderedIds('dashboard-detail', DETAIL_BLOCKS) as id (id)}
@@ -934,19 +893,11 @@
 							{#if show('legende')}
 								<p class="meta-xs flex flex-wrap items-center gap-x-3 gap-y-0.5">
 									{#if chartRange}<span>{chartRange}</span>{/if}
-									{#if projection.length > 0 && show('projection')}
-										<span class="flex items-center gap-1.5">
-											<svg width="18" height="4" aria-hidden="true">
-												<line x1="0" y1="2" x2="18" y2="2" stroke="var(--accent)" stroke-width="1.6" stroke-linecap="round" stroke-dasharray="1 5" opacity="0.65" />
-											</svg>
-											projection fin de mois
-										</span>
-									{/if}
 								</p>
 							{/if}
 						</div>
 						<div class="min-h-0 flex-1" bind:clientHeight={balanceArea}>
-							<BalanceChart sensitive points={chartPoints} annotations={show('reperes') ? chartAnnotations : []} projection={show('projection') ? projection : []} height={box ? Math.max(120, balanceArea - 4) : isFullscreen('dashboard-detail', 'balance') ? 520 : 360} />
+							<BalanceChart sensitive points={chartPoints} annotations={show('reperes') ? chartAnnotations : []} height={box ? Math.max(120, balanceArea - 4) : isFullscreen('dashboard-detail', 'balance') ? 520 : 360} />
 						</div>
 						</div>
 					{/snippet}
@@ -969,6 +920,8 @@
 						<CategoryDonut
 							slices={donutView.slices}
 							total={donutView.total}
+							centerValue={donutView.centerValue}
+							centerTip={donutView.centerTip}
 							centerLabel={donutView.centerLabel}
 							isSliceClickable={isDonutSliceClickable}
 							onSliceClick={onDonutSliceClick}
@@ -983,7 +936,7 @@
 			{:else if id === 'savings'}
 				<Block page="dashboard-detail" {id} defaults={DETAIL_BLOCKS} title="Objectif d'épargne" size="S" sizes={['S', 'M']} elements={SAVINGS_ELEMENTS} class="hero-in-3">
 					{#snippet children(show)}
-						<SavingsGoalCard transactions={txOfMonth} monthKey={currentMonth} showRing={show('jauge')} showPace={show('rythme')} />
+						<SavingsGoalCard transactions={txOfMonth} monthKey={currentMonth} showRing={show('jauge')} />
 					{/snippet}
 				</Block>
 			{:else if id === 'insights'}
@@ -993,10 +946,10 @@
 						<InsightsCard
 							transactions={confirmedBudget}
 							overrides={budgetState.overrides}
-							budgets={budgetState.budgets}
+							budgets={budgetsFor(currentMonth)}
 							monthKey={currentMonth}
+							prevKey={prevPeriodKeyOf(currentMonth)}
 							{cutoffDay}
-							projection={projectionEnd}
 							showList={show('phrases')}
 							showChart={show('courbe')}
 							showReportLink={show('rapport')}
@@ -1005,64 +958,18 @@
 					{/snippet}
 				</Block>
 			{:else if id === 'refunds'}
-				<Block page="dashboard-detail" {id} defaults={DETAIL_BLOCKS} title="À recevoir" size="S" sizes={['S', 'M', 'L']} elements={REFUNDS_ELEMENTS}>
-					{#snippet children(show)}
-						<RefundsCard showSettings={show('reglage')} />
+				<Block page="dashboard-detail" {id} defaults={DETAIL_BLOCKS} title="À recevoir" size="S" sizes={['S', 'M', 'L']}>
+					{#snippet children()}
+						<RefundsCard />
 					{/snippet}
 				</Block>
 			{:else if id === 'precaution' && accountsView.length > 0}
-				<Block page="dashboard-detail" {id} defaults={DETAIL_BLOCKS} title="Épargne de précaution" size="S" sizes={['S', 'M', 'L']} elements={EMERGENCY_ELEMENTS}>
-					{#snippet children(show)}
-						<EmergencyFundCard showDetails={show('detail')} />
+				<Block page="dashboard-detail" {id} defaults={DETAIL_BLOCKS} title="Épargne de précaution" size="S" sizes={['S', 'M', 'L']}>
+					{#snippet children()}
+						<EmergencyFundCard />
 					{/snippet}
 				</Block>
-			{:else if id === 'comptes' && (cashback || accountsView.length > 0)}
-				<Block page="dashboard-detail" {id} defaults={DETAIL_BLOCKS} title="Comptes" size="S" sizes={['S', 'M']} elements={ACCOUNTS_ELEMENTS}>
-					{#snippet children(show)}
-						{@const withCashback = !!cashback && show('cashback')}
-						{@const withAccounts = accountsView.length > 0 && show('comptes')}
-						<!-- A framed tile like the others: Kraken card cashback (money earned, accent), then the accounts summary -->
-						<div class="flex min-w-0 flex-col gap-3">
-							{#if cashback && withCashback}
-								<div class="min-w-0">
-									<div class="flex items-baseline justify-between gap-2">
-										<p class="label-xs truncate">Cashback carte Kraken</p>
-										<a href="/patrimoine" class="shrink-0 text-xs font-medium hover:underline" style="color: var(--accent);" title="Cashback cumulé de votre carte Kraken — détail sur la page Patrimoine">Détail</a>
-									</div>
-									<p class="amount-md mt-1.5 truncate" style="color: var(--accent);">
-										{new Intl.NumberFormat('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 8 }).format(cashback.qty)}
-										{cashback.symbol}
-									</p>
-									<p class="meta-xs mt-1">
-										{#if cashback.eur !== undefined}
-											≈ {sensitiveEUR(cashback.eur)} au prix du jour ·
-										{/if}
-										{cashbackCount} dépense{cashbackCount > 1 ? 's' : ''} récompensée{cashbackCount > 1 ? 's' : ''}
-									</p>
-								</div>
-							{/if}
-							{#if withAccounts}
-								<div class="min-w-0 {withCashback ? 'border-t pt-3' : ''}" style="border-color: var(--border-subtle);">
-									<div class="flex items-baseline justify-between gap-2">
-										<p class="label-xs">Comptes</p>
-										<a href="/patrimoine" class="shrink-0 text-xs font-medium hover:underline" style="color: var(--accent);" title="Voir le détail de vos comptes">Détail</a>
-									</div>
-									<p class="amount-md mt-1.5">
-										{accountsView.length} compte{accountsView.length > 1 ? 's' : ''}
-									</p>
-									<p class="meta-xs mt-1">{accountsBreakdown}</p>
-									<p class="meta-xs mt-1">
-										Total net : <span class="tabular" style="color: var(--text);">{sensitiveEUR(accountsTotal)}</span>
-									</p>
-								</div>
-							{/if}
-							{#if !withCashback && !withAccounts}
-								<p class="meta-xs">Rien d'affiché : clic droit sur le bloc › Éléments affichés.</p>
-							{/if}
-						</div>
-					{/snippet}
-				</Block>
-			{:else if id === 'notes'}
+			{:else if id === 'notes' && (hasNotes || isFullscreen('dashboard-detail', 'notes'))}
 				<Block page="dashboard-detail" {id} defaults={DETAIL_BLOCKS} title="Bloc-notes" size="XL" sizes={['M', 'L', 'XL']} elements={NOTES_ELEMENTS} class="hero-in-3">
 					{#snippet children(show, _size, box)}
 						<!-- With a set tile height the text area fills the tile -->
@@ -1076,31 +983,54 @@
 		</TileCanvas>
 	{/snippet}
 
-	{#if accueilMode === 'glance'}
-		<!-- Glance: the detail grid is one gesture away, under a quiet accordion -->
-		<div class="section-rule detail-rule">
-			<span>Vue détaillée</span>
-			<button type="button" class="detail-toggle" aria-expanded={detailOpen} aria-controls="dashboard-detail-panel" onclick={toggleDetail}>
-				<svg class="detail-chevron" class:open={detailOpen} width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
-				{detailOpen ? 'Replier' : 'Déplier'}
-			</button>
+	<!-- The detail grid is one gesture away, under a quiet accordion -->
+	<div class="section-rule detail-rule">
+		<span>Vue détaillée</span>
+		<button type="button" class="detail-toggle" aria-expanded={detailOpen} aria-controls="dashboard-detail-panel" onclick={toggleDetail}>
+			<svg class="detail-chevron" class:open={detailOpen} width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+			{detailOpen ? 'Replier' : 'Déplier'}
+		</button>
+	</div>
+	<div class="detail-panel" class:open={detailOpen} id="dashboard-detail-panel" inert={!detailOpen}>
+		<div class="detail-panel-inner">
+			{#if detailMounted}
+				{@render detailCanvas()}
+			{/if}
 		</div>
-		<div class="detail-panel" class:open={detailOpen} id="dashboard-detail-panel" inert={!detailOpen}>
-			<div class="detail-panel-inner">
-				{#if detailMounted}
-					{@render detailCanvas()}
-				{/if}
-			</div>
-		</div>
-	{:else}
-		<!-- Deep: every block, same canvases, no accordion -->
-		<div class="section-rule">Vue détaillée</div>
-		{@render detailCanvas()}
-	{/if}
+	</div>
 	{/if}
 {/if}
 
 <style>
+	.icon-btn {
+		display: inline-flex;
+		flex-shrink: 0;
+		align-items: center;
+		justify-content: center;
+		width: 26px;
+		height: 26px;
+		border-radius: 6px;
+		border: 1px solid var(--border);
+		color: var(--text-secondary);
+		cursor: pointer;
+	}
+
+	.icon-btn svg {
+		width: 15px;
+		height: 15px;
+		fill: none;
+		stroke: currentColor;
+		stroke-width: 1.8;
+		stroke-linecap: round;
+		stroke-linejoin: round;
+	}
+
+	.icon-btn:hover,
+	.icon-on {
+		color: var(--text);
+		background-color: var(--surface-2);
+	}
+
 	/* « Vue détaillée » toggle: quiet, right after the rule label */
 	.detail-toggle {
 		display: inline-flex;

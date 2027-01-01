@@ -60,8 +60,9 @@ export function pointsToKeep(points: readonly PointInfo[], now: number, maxBytes
 }
 
 /** Readable names of the data keys shown in a difference summary. */
-const KEY_NAMES: Readonly<Record<string, string>> = {
+export const KEY_NAMES: Readonly<Record<string, string>> = {
 	'budget:budgets': 'budgets',
+	'budget:envelope-modes': 'report des enveloppes',
 	'budget:overrides': 'catégories corrigées',
 	'budget:sub-overrides': 'sous-catégories corrigées',
 	'budget:rules': 'règles',
@@ -69,12 +70,33 @@ const KEY_NAMES: Readonly<Record<string, string>> = {
 	'budget:biens': 'biens',
 	'budget:accounts': 'comptes',
 	'budget:vacations': 'vacances',
+	'budget:energy-actions': 'repères énergie faits',
 	'budget:portage': 'portage',
+	'budget:linky': 'relevés Linky',
+	'budget:linky-curve': 'courbe de charge Linky',
 	'budget:cash-wallet': 'porte-monnaie (liquide)',
 	'budget:loans': 'crédits',
 	'budget:refunds': 'remboursements attendus',
 	'budget:layout': 'disposition des pages',
-	'budget:deleted-keys': 'opérations supprimées',
+	'budget:deleted-txkeys': 'opérations supprimées (mémoire anti-réimport)',
+	'budget:cat-rules': 'règles de catégorie',
+	'budget:internal-transfers': 'virements internes',
+	'budget:emergency-target': 'épargne de précaution',
+	'budget:savings-target': 'objectif d’épargne',
+	'budget:trier-kept': 'opérations gardées en « Autre »',
+	'budget:vacation-assign': 'opérations rattachées aux vacances',
+	'budget:natixis-holdings': 'épargne salariale',
+	'budget:natixis-payments': 'versements d’épargne salariale',
+	'budget:kraken-ledger': 'mouvements Kraken',
+	'budget:kraken-manual': 'saisies crypto manuelles',
+	'budget:krak-card': 'carte Krak',
+	'budget:crypto-tax-declared': 'plus-values crypto déclarées',
+	'budget:tax-notices': 'avis d’impôt',
+	'budget:import-presets': 'modèles d’import',
+	'budget:amazon-matches': 'commandes Amazon rapprochées',
+	'budget:reconcile': 'rapprochements',
+	'budget:ia-chat': 'conversation IA',
+	'budget:ia-reports': 'rapports IA',
 	'budget:imports-log': 'journal des imports',
 	'budget:quick-memory': 'apprentissage de la saisie rapide',
 	'budget:indexation': 'indexation des budgets',
@@ -140,7 +162,7 @@ export type PointKind = 'import' | 'bulk' | 'ai' | 'daily' | 'restore' | 'manual
 /** Kind of a restore point, read from its reason (filters of the history page). */
 export function pointKind(reason: string): PointKind {
 	if (reason === 'quotidien') return 'daily';
-	if (/^avant (retour|restauration)/.test(reason)) return 'restore';
+	if (/^avant (retour|restauration|rétablissement)/.test(reason)) return 'restore';
 	if (/\bIA\b/.test(reason)) return 'ai';
 	if (/^avant modification groupée/.test(reason)) return 'bulk';
 	if (/^avant import/.test(reason)) return 'import';

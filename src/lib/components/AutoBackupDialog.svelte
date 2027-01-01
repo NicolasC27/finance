@@ -1,10 +1,42 @@
 <script lang="ts">
 	import { uiState, showToast, showSuccess } from '$lib/ui.svelte';
-	import { autoBackupState, enableAutoBackup, disableAutoBackup, resumeAutoBackup, restorePendingEncrypted } from '$lib/autoBackup.svelte';
+	import { autoBackupState, enableAutoBackup, disableAutoBackup, loadCloudBackup, pushCloudNow, resumeAutoBackup, restorePendingEncrypted, setCloudTarget, testCloudRestore, type RestoreCheck } from '$lib/autoBackup.svelte';
 	import { formatDate } from '$lib/format';
 	import { modal } from '$lib/actions/modal';
+	import { todayIso } from '$lib/rangeCalendar';
+	import { downloadOperationsCsv, downloadRescueWorkbook } from '$lib/rescueExport.svelte';
 
 	/** Encrypted auto-backup settings (opened from the palette or the menu). */
+	let checkPass = $state('');
+	let checking = $state(false);
+	let check = $state<RestoreCheck | null>(null);
+	async function runCheck() {
+		checking = true;
+		check = await testCloudRestore(checkPass);
+		checkPass = '';
+		checking = false;
+	}
+	let remote = $state('');
+	let folder = $state('Budget');
+	$effect(() => {
+		if (uiState.backupDialogOpen && !autoBackupState.cloud.loaded) void loadCloudBackup();
+	});
+	$effect(() => {
+		if (!remote && autoBackupState.cloud.remotes.length) remote = autoBackupState.cloud.remotes[0]!;
+	});
+	const cloudTarget = $derived(`${remote}${folder.trim().replace(/^\/+|\/+$/g, '')}`);
+	let exporting = $state(false);
+	async function workbook() {
+		exporting = true;
+		try {
+			const n = await downloadRescueWorkbook();
+			showSuccess(`Classeur vivant téléchargé : ${n} opérations`);
+		} catch (e) {
+			showToast(`Classeur impossible : ${e instanceof Error ? e.message : String(e)}`);
+		} finally {
+			exporting = false;
+		}
+	}
 	let passphrase = $state('');
 	let confirm = $state('');
 	let busy = $state(false);
@@ -95,7 +127,7 @@
 				{:else if autoBackupState.enabled}
 					<p>
 						Active, dans le dossier <span class="font-medium">{autoBackupState.folderName}</span> (fichier <code>budget-sauvegarde.enc.json</code>).
-						{#if autoBackupState.lastAt}<span class="text-secondary">Dernière écriture : {new Date(autoBackupState.lastAt).toLocaleTimeString('fr-FR')} le {formatDate(new Date(autoBackupState.lastAt).toISOString().slice(0, 10))}.</span>{/if}
+						{#if autoBackupState.lastAt}<span class="text-secondary">Dernière écriture : {new Date(autoBackupState.lastAt).toLocaleTimeString('fr-FR')} le {formatDate(todayIso(new Date(autoBackupState.lastAt)))}.</span>{/if}
 					</p>
 					{#if autoBackupState.permission !== 'granted'}
 						<p style="color: var(--amber);">Le navigateur demande une confirmation après chaque redémarrage pour écrire dans le dossier.</p>
@@ -128,6 +160,54 @@
 						</div>
 					</form>
 				{/if}
+				<div class="border-t pt-3" style="border-color: var(--border-subtle);">
+					<p class="label-xs">Copie dans le cloud</p>
+					{#if !autoBackupState.cloud.loaded}
+						<p class="meta-xs mt-1">Lecture…</p>
+					{:else if !autoBackupState.cloud.installed}
+						<p class="meta-xs mt-1">Installe rclone (<code>sudo pacman -S rclone</code>) puis relie ton Drive avec <code>rclone config</code> : la sauvegarde chiffrée y sera copiée toute seule.</p>
+					{:else if !autoBackupState.cloud.remotes.length}
+						<p class="meta-xs mt-1">rclone est installé mais aucun Drive n’est relié : lance <code>rclone config</code> dans un terminal (Google Drive, OneDrive, Dropbox…), puis <button type="button" class="underline" onclick={() => void loadCloudBackup()}>revérifier</button>.</p>
+					{:else if !autoBackupState.enabled}
+						<p class="meta-xs mt-1">Active d’abord la sauvegarde chiffrée ci-dessus : c’est elle, chiffrée par ta phrase secrète, qui part dans le cloud.</p>
+					{:else if autoBackupState.cloud.target}
+						<p class="mt-1">Vers <code>{autoBackupState.cloud.target}</code>{#if autoBackupState.cloud.lastAt} · dernière copie {formatDate(autoBackupState.cloud.lastAt.slice(0, 10))} à {autoBackupState.cloud.lastAt.slice(11, 16)} (UTC){/if}</p>
+						<p class="meta-xs">Le fichier à jour plus une copie par jour (7 gardées), toujours chiffrés. Au plus toutes les 15 minutes.</p>
+						<div class="mt-2 flex flex-wrap gap-2">
+							<button type="button" class="btn btn-secondary btn-sm" disabled={autoBackupState.cloud.busy} onclick={() => void pushCloudNow()}>{autoBackupState.cloud.busy ? 'Envoi…' : 'Envoyer maintenant'}</button>
+							<button type="button" class="btn btn-ghost btn-sm" disabled={autoBackupState.cloud.busy} onclick={() => void setCloudTarget(null)}>Arrêter la copie</button>
+						</div>
+						<div class="mt-2 flex flex-wrap items-center gap-2">
+							<input type="password" class="input-surface w-48 !py-1 text-xs" bind:value={checkPass} autocomplete="off" placeholder="Phrase secrète (facultatif)" aria-label="Phrase secrète, pour vérifier que tu t’en souviens" />
+							<button type="button" class="btn btn-secondary btn-sm" disabled={checking} onclick={() => void runCheck()}>{checking ? 'Vérification…' : 'Tester la restauration'}</button>
+						</div>
+						{#if check}
+							{#if check.ok}
+								<p class="meta-xs mt-1">✓ La copie du cloud se relit : sauvegarde du {formatDate((check.exportedAt ?? '').slice(0, 10))}, {check.operations} opérations, {check.keys} jeux de données. Rien n’a été restauré.{#if check.passphrase === true} Ta phrase secrète l’ouvre aussi.{:else if check.passphrase === false} <span style="color: var(--amber);">La phrase tapée ne l’ouvre pas : retrouve la bonne avant d’en avoir besoin.</span>{/if}</p>
+							{:else}
+								<p class="meta-xs mt-1" style="color: var(--amber);" role="alert">{check.error}</p>
+							{/if}
+						{/if}
+					{:else}
+						<p class="meta-xs mt-1">La sauvegarde chiffrée sera aussi copiée sur ton Drive (fichier à jour + 7 jours).</p>
+						<div class="mt-2 flex flex-wrap items-center gap-2">
+							<select class="input-surface !py-1 text-xs" bind:value={remote} aria-label="Drive relié à rclone">
+								{#each autoBackupState.cloud.remotes as r (r)}<option value={r}>{r}</option>{/each}
+							</select>
+							<input type="text" class="input-surface w-32 !py-1 text-xs" bind:value={folder} aria-label="Dossier sur le Drive" placeholder="Budget" />
+							<button type="button" class="btn btn-primary btn-sm" disabled={autoBackupState.cloud.busy || !remote} onclick={() => void setCloudTarget(cloudTarget)}>Activer</button>
+						</div>
+					{/if}
+					{#if autoBackupState.cloud.error}<p class="meta-xs mt-1" style="color: var(--amber);" role="alert">{autoBackupState.cloud.error}</p>{/if}
+				</div>
+				<div class="border-t pt-3" style="border-color: var(--border-subtle);">
+					<p class="label-xs">Secours sans l’app</p>
+					<p class="meta-xs mt-1">Un classeur Excel qui calcule tout seul, même sans l’app : tableau de bord avec choix du mois et graphiques, 36 mois en carte de chaleur, simulateur, toutes les opérations (une ligne ajoutée compte aussitôt), paies, notes de frais, santé. Il n’est pas chiffré : range-le dans un endroit sûr.</p>
+					<div class="mt-2 flex flex-wrap gap-2">
+						<button type="button" class="btn btn-secondary btn-sm" disabled={exporting} onclick={() => void workbook()}>{exporting ? 'Préparation…' : 'Classeur vivant (.xlsx)'}</button>
+						<button type="button" class="btn btn-ghost btn-sm" onclick={() => showSuccess(`CSV téléchargé : ${downloadOperationsCsv()} opérations`)}>Opérations (.csv)</button>
+					</div>
+				</div>
 			</div>
 		</div>
 	</div>

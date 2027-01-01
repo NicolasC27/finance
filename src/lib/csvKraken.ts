@@ -45,6 +45,8 @@ export interface KrakenLedgerEntry {
 	subtype: string;
 	/** Display symbol (« BTC », « EUR »…). */
 	asset: string;
+	/** Kraken code as exported (« DOT.S », « XXBT »): staked and spot balances of a symbol stay apart. Missing on rows saved before. */
+	code?: string;
 	amount: number;
 	fee: number;
 	/** Asset balance AFTER the operation (balance column). */
@@ -95,10 +97,25 @@ function parseKrakenNumber(raw: string): number | null {
 }
 
 /** « 2026-06-01 07:22:21 » → ISO date « 2026-06-01 » (null when invalid). */
-function krakenDate(raw: string): string | null {
-	const m = /^(\d{4}-\d{2}-\d{2}) \d{2}:\d{2}:\d{2}$/.exec(raw.trim());
-	return m ? m[1]! : null;
+const PARIS_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit', day: '2-digit' });
+
+/**
+ * Day in Paris of a Kraken UTC time « AAAA-MM-JJ HH:MM:SS » (#302): a Krak card spend just after
+ * midnight belongs to that day, not to the evening before (nor to the previous month).
+ */
+export function krakenParisDay(raw: string): string | null {
+	const m = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})$/.exec(raw.trim());
+	if (!m) return null;
+	const t = Date.parse(`${m[1]}T${m[2]}Z`);
+	return Number.isFinite(t) ? PARIS_DAY.format(t) : null;
 }
+
+function krakenDate(raw: string): string | null {
+	return krakenParisDay(raw);
+}
+
+/** A Kraken EUR row of the budget (its label carries the unique ledger id, whatever its day). */
+export const isKrakenLedgerRow = (t: { account?: string; remittance_information: readonly string[] }): boolean => t.account === 'kraken' && /^KRAKEN /.test(t.remittance_information[0] ?? '');
 
 /**
  * Stable, deterministic label of an EUR row (the txid guarantees txKey
@@ -191,6 +208,7 @@ export function parseKrakenLedgerText(text: string): KrakenLedgerParseResult {
 			type: type.toLowerCase(),
 			subtype: subtype.toLowerCase(),
 			asset: displaySymbol(assetRaw.toUpperCase()),
+			code: assetRaw.toUpperCase(),
 			amount,
 			fee,
 			balance
@@ -203,3 +221,15 @@ export function parseKrakenLedgerText(text: string): KrakenLedgerParseResult {
 
 	return { transactions, entries, ignored, errors };
 }
+
+/**
+ * Kraken rows already stored, found by their ledger id (#302): a row stored on its UTC day before
+ * the move to the Paris day is not imported a second time, and keeps its key, category and notes.
+ */
+export function krakenKnown(incoming: Transaction[], imported: readonly Transaction[]): { kept: Transaction[]; skipped: number } {
+	if (!incoming.some(isKrakenLedgerRow)) return { kept: incoming, skipped: 0 };
+	const labels = new Set(imported.filter(isKrakenLedgerRow).map((t) => t.remittance_information[0]));
+	const kept = incoming.filter((t) => !(isKrakenLedgerRow(t) && labels.has(t.remittance_information[0])));
+	return { kept, skipped: incoming.length - kept.length };
+}
+
