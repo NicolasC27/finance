@@ -5,9 +5,9 @@
  * never erased. Module ids are the page routes without the slash (stored values, kept as they are).
  */
 
-export type ModuleId = 'analyse' | 'patrimoine' | 'crypto' | 'voiture' | 'portage' | 'ia' | 'rapport';
+export type ModuleId = 'analyse' | 'patrimoine' | 'crypto' | 'voiture' | 'energie' | 'maison' | 'portage' | 'sante' | 'ia' | 'rapport';
 
-export type ModuleRoute = '/analyse' | '/patrimoine' | '/crypto' | '/voiture' | '/portage' | '/ia' | '/rapport';
+export type ModuleRoute = '/analyse' | '/patrimoine' | '/crypto' | '/voiture' | '/energie' | '/maison' | '/portage' | '/sante' | '/ia' | '/rapport';
 
 export interface ModuleMeta {
 	id: ModuleId;
@@ -15,6 +15,8 @@ export interface ModuleMeta {
 	/** One line shown in Settings › Modules and as the tooltip of the sidebar menu. */
 	description: string;
 	route: ModuleRoute;
+	/** Other pages of the module, shown and hidden with it. */
+	extraRoutes?: readonly string[];
 }
 
 export const MODULES: readonly ModuleMeta[] = [
@@ -22,7 +24,10 @@ export const MODULES: readonly ModuleMeta[] = [
 	{ id: 'patrimoine', label: 'Patrimoine', description: 'Comptes, crédits, épargne salariale, biens, rendement réel et projection.', route: '/patrimoine' },
 	{ id: 'crypto', label: 'Crypto', description: 'Portefeuille Kraken, récompenses, positions et fiscalité des plus-values.', route: '/crypto' },
 	{ id: 'voiture', label: 'Voiture', description: 'Coût réel par mois, valeur retenue, compteur et prochaines échéances.', route: '/voiture' },
-	{ id: 'portage', label: 'Portage', description: "Portage salarial : salaire, notes de frais, titres-restaurant, alertes d'impôt.", route: '/portage' },
+	{ id: 'energie', label: 'Énergie', description: 'Compteur Linky : kWh par jour, prix réel du kWh, régularisation de la mensualité.', route: '/energie' },
+	{ id: 'maison', label: 'Maison', description: 'Température et humidité par pièce (SwitchBot), prises et déshumidificateur.', route: '/maison' },
+	{ id: 'portage', label: 'Portage', description: 'Portage : salaire, notes de frais, impôt, CRA. Avantages : tickets resto, chèques culture, Wawashi.', route: '/portage', extraRoutes: ['/avantages', '/cra'] },
+	{ id: 'sante', label: 'Santé', description: 'Remboursements de l’Assurance Maladie (ameli), franchises de l’année, décomptes PDF.', route: '/sante' },
 	{ id: 'ia', label: 'Analyse IA', description: 'Questions et rapports par Claude via le relais local, actions confirmées une à une.', route: '/ia' },
 	{ id: 'rapport', label: 'Rapport', description: 'Rapport mensuel imprimable : flux du mois, catégories, faits marquants.', route: '/rapport' }
 ];
@@ -34,7 +39,7 @@ export const ESSENTIAL_PAGES: readonly { route: string; label: string }[] = [
 	{ route: '/', label: 'Accueil' },
 	{ route: '/budget', label: 'Budget' },
 	{ route: '/transactions', label: 'Transactions' },
-	{ route: '/trier', label: 'À trier' }
+	{ route: '/trier', label: 'À traiter' }
 ];
 
 /** Metadata of a module. */
@@ -44,7 +49,7 @@ export function moduleMeta(id: ModuleId): ModuleMeta {
 
 /** Module owning a page (null for an essential page or an unknown path). */
 export function moduleOfRoute(path: string): ModuleId | null {
-	return MODULES.find((m) => m.route === path)?.id ?? null;
+	return MODULES.find((m) => m.route === path || m.extraRoutes?.includes(path))?.id ?? null;
 }
 
 /** Stored choice `{ active: [...] }`, unknown ids dropped; null when absent or invalid. */
@@ -106,7 +111,10 @@ export function modulesFromData(get: (key: string) => string | null): ModuleId[]
 		patrimoine: hasTransactions || WEALTH_KEYS.some((k) => hasContent(readJson(get, k))),
 		crypto: hasCryptoTx || CRYPTO_KEYS.some((k) => hasContent(readJson(get, k))),
 		voiture: hasVehicle,
+		energie: hasContent(readJson(get, 'budget:linky')),
+		maison: hasContent((readJson(get, 'budget:maison') as { sensors?: unknown } | null)?.sensors),
 		portage: hasContent(readJson(get, 'budget:portage')),
+		sante: false,
 		ia: AI_KEYS.some((k) => hasContent(readJson(get, k))),
 		rapport: hasTransactions
 	};

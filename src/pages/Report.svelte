@@ -1,9 +1,13 @@
 <script lang="ts">
 	import ModuleOptionsButton from '$lib/components/ModuleOptionsButton.svelte';
+	import { healthMonth } from '$lib/ameli';
+	import { ameliState, loadAmeli } from '$lib/ameli.svelte';
+	import { isModuleActive } from '$lib/modules.svelte';
 	import { clearModuleActions, setModuleActions } from '$lib/sidePanel.svelte';
 	import { PANEL_SLIDE_MS } from '$lib/sidePanelLayout';
 	import { isPending } from '$lib/data';
 	import { budgetState } from '$lib/budget.svelte';
+	import { budgetsFor } from '$lib/envelopeCarry.svelte';
 	import { getTransactions, getMerchantCategoryMap, txState } from '$lib/store.svelte';
 	import { getBudgetTransactions } from '$lib/transfers.svelte';
 	import { getAccountsView } from '$lib/wealth.svelte';
@@ -14,17 +18,25 @@
 	import { categorize } from '$lib/categories';
 	import { subcategorize } from '$lib/subcategories';
 	import { daysInMonth, isBudgetFlow } from '$lib/totals';
-	import { formatDateShort, formatEUR, formatMonth, formatPct, monthKeyOf, truncateLabel } from '$lib/format';
+	import { formatDateShort, formatEUR, formatMonth, formatPct, truncateLabel } from '$lib/format';
+	import { periodBoundsOf, periodKeyOf, prevPeriodKeysOf } from '$lib/period.svelte';
+	import { formatPeriodLong, inPeriod } from '$lib/period';
+	import { todayIso } from '$lib/rangeCalendar';
 	import { reducedMotion } from '$lib/motion.svelte';
 	import { uiState } from '$lib/ui.svelte';
 	import { navigate } from '$lib/router.svelte';
 	import MonthNavigator from '$lib/components/MonthNavigator.svelte';
+	import FreshnessChip from '$lib/components/FreshnessChip.svelte';
 	import SankeyFlow from '$lib/components/SankeyFlow.svelte';
 	import Skeleton from '$lib/components/Skeleton.svelte';
+	import LeadAmount from '$lib/components/LeadAmount.svelte';
+	import { zoomState } from '$lib/zoom.svelte';
 
 	/**
 	 * /rapport page: 'L'édition du mois' — the monthly report as a scrolled narrative. Cover (~70vh)
-	 * with a giant serif month and the verdict as lede, sticky chapter rail with scrollspy (desktop,
+	 * with a giant serif month, the verdict as lede and the month's four flow figures beside it (each
+	 * one lights its chapter in the rail and jumps to it), chapter headings in serif with their key
+	 * figure on the heading line, sticky chapter rail with scrollspy (desktop,
 	 * no-print), chapters revealed on scroll (use:reveal), comparative bars growing when visible
 	 * (use:grow), rAF count-ups (use:countup), and an inverted accent epilogue holding the colophon.
 	 * prefers-reduced-motion disables reveals, grows and count-ups (final state at once). The A4
@@ -39,7 +51,7 @@
 	const months = $derived.by(() => {
 		const flows = getBudgetTransactions().filter(isBudgetFlow);
 		const src = flows.length > 0 ? flows : getTransactions().filter((tx) => !isPending(tx));
-		return [...new Set(src.map((tx) => monthKeyOf(tx.booking_date)))].sort();
+		return [...new Set(src.map((tx) => periodKeyOf(tx.booking_date)))].sort();
 	});
 
 	// Initialises the selected month to the latest available month
@@ -51,7 +63,7 @@
 
 	// Budget scope (v13): excluded internal transfers leave the report
 	const report = $derived(
-		buildMonthlyReport(getBudgetTransactions(), budgetState.overrides, budgetState.budgets, budgetState.selectedMonth, getMerchantCategoryMap())
+		buildMonthlyReport(getBudgetTransactions(), budgetState.overrides, budgetsFor(budgetState.selectedMonth), budgetState.selectedMonth, getMerchantCategoryMap(), todayIso(), prevPeriodKeysOf(budgetState.selectedMonth, 3))
 	);
 
 	/** 'Where the money goes' Sankey: same operations and categories as the report. */
@@ -90,7 +102,7 @@
 
 	/** Colophon data: confirmed operations of the month + detected accounts. */
 	const opsCount = $derived(
-		getTransactions().filter((tx) => !isPending(tx) && monthKeyOf(tx.booking_date) === report?.monthKey).length
+		getTransactions().filter((tx) => !isPending(tx) && report !== null && inPeriod(report.monthKey, tx.booking_date)).length
 	);
 	const accountsCount = $derived(getAccountsView().length);
 
@@ -131,7 +143,7 @@
 		const amount = formatEUR(Math.abs(report.current.net));
 		const text = report.verdict.text;
 		const at = text.indexOf(amount);
-		const color = report.verdict.tone === 'teal' ? 'var(--accent)' : 'var(--accent-2)';
+		const color = report.verdict.tone === 'teal' ? 'var(--gain)' : 'var(--accent-2)';
 		if (at === -1) return { before: text, amount: '', after: '', color };
 		return { before: text.slice(0, at), amount, after: text.slice(at + amount.length), color };
 	});
@@ -358,7 +370,81 @@
 		activeChapter = id;
 		document.getElementById(id)?.scrollIntoView({ behavior: reducedMotion.current ? 'auto' : 'smooth', block: 'start' });
 	}
+	/** Chapter a cover figure points at while the pointer (or the keyboard) is on it: lit in the rail. */
+	let hintChapter = $state<string | null>(null);
+
+	interface CoverFigure {
+		label: string;
+		/** Euros, or null for the savings rate. */
+		amount: number | null;
+		text: string;
+		gain: boolean;
+		chapter: string;
+		title: string;
+	}
+
+	/** The cover's four lead figures: the flows the report computes, each tied to the chapter that details it. */
+	const coverFigures = $derived.by((): CoverFigure[] => {
+		if (!report) return [];
+		const now = report.current;
+		const before = report.previous;
+		const versus = (value: number, prev: number | undefined) => {
+			const d = delta(value, prev);
+			return d && prev !== undefined ? ` · ${d.up ? '▲' : '▼'} ${d.pct} % (${formatEUR(prev)} le mois précédent)` : '';
+		};
+		const chapterOf = (id: string) => chapters.find((c) => c.id === id) ?? chapters.find((c) => c.id === 'flux')!;
+		const row = (label: string, amount: number | null, text: string, gain: boolean, chapterId: string, note: string): CoverFigure => {
+			const ch = chapterOf(chapterId);
+			return { label, amount, text, gain, chapter: ch.id, title: `${label}${note}\nChapitre ${ch.num} · ${ch.label}` };
+		};
+		const rate = now.savingsRate;
+		const rateBefore = before?.savingsRate;
+		return [
+			row('Entrées', now.income, '', false, 'flux', versus(now.income, before?.income)),
+			row('Sorties', now.expenses, '', false, 'categories', versus(now.expenses, before?.expenses)),
+			row('Épargne nette', now.net, '', now.net > 0, 'vue-ensemble', versus(now.net, before?.net)),
+			row('Taux d’épargne', null, rate !== null ? fmtRate(rate) : '—', false, 'flux', rate !== null && rateBefore !== null && rateBefore !== undefined ? ` · ${fmtRate(rateBefore)} le mois précédent` : '')
+		];
+	});
+
+	interface ChapterKey {
+		before?: string;
+		figure: string;
+		after?: string;
+	}
+
+	/** Key figure of each chapter, set on its heading line: only values the report already computes. */
+	const chapterKeys = $derived.by((): Record<string, ChapterKey | undefined> => {
+		if (!report) return {};
+		const now = report.current;
+		const topCategory = report.topCategories[0];
+		const topSub = report.topSubcategories[0];
+		return {
+			'vue-ensemble': { figure: `${now.net > 0 ? '+' : ''}${formatEUR(now.net)}`, after: report.cutoffDay ? `net au ${report.cutoffDay}` : 'net du mois' },
+			flux: now.savingsRate !== null ? { figure: fmtRate(now.savingsRate), after: 'des entrées gardées' } : { figure: formatEUR(now.expenses), after: 'sortis' },
+			categories: topCategory ? { before: `${topCategory.label} en tête`, figure: formatEUR(topCategory.current) } : undefined,
+			'sous-categories': topSub ? { before: topSub.label, figure: `${fmtPct(topSub.share)} %`, after: 'des sorties' } : undefined,
+			releve: { figure: String(notes.length), after: `opération${notes.length > 1 ? 's' : ''} annotée${notes.length > 1 ? 's' : ''}` },
+			'faits-marquants': report.budgetRespect ? { figure: `${report.budgetRespect.within}/${report.budgetRespect.total}`, after: `enveloppe${report.budgetRespect.within > 1 ? 's' : ''} tenue${report.budgetRespect.within > 1 ? 's' : ''}` } : undefined
+		};
+	});
+
+	const health = $derived(isModuleActive('sante') && report ? healthMonth(ameliState.data.payments, ...periodBoundsOf(report.monthKey)) : null);
+	$effect(() => {
+		if (isModuleActive('sante') && !ameliState.loaded) void loadAmeli();
+	});
 </script>
+
+<!-- Chapter heading: the title in serif, the chapter's key figure on the same line (italics around it, as the page sentence does) -->
+{#snippet chapterHead(id: string, title: string)}
+	{@const key = chapterKeys[id]}
+	<header class="report-section-head chapter-head">
+		<h2 class="report-label chapter-title serif">{title}</h2>
+		{#if key}
+			<p class="chapter-key serif">{#if key.before}<em>{key.before}</em>{' '}{/if}<span class="chapter-figure">{key.figure}</span>{#if key.after}{' '}<em>{key.after}</em>{/if}</p>
+		{/if}
+	</header>
+{/snippet}
 
 {#if txState.loadError}
 	<div class="card p-6 text-sm" style="color: var(--amber);">{txState.loadError}</div>
@@ -381,6 +467,7 @@
 							type="button"
 							class="rail-item"
 							class:rail-active={activeChapter === ch.id}
+							class:rail-hint={hintChapter === ch.id}
 							aria-current={activeChapter === ch.id ? 'true' : undefined}
 							onclick={() => scrollToChapter(ch.id)}
 						>
@@ -394,26 +481,42 @@
 
 		<div class="report">
 			<!-- Plain header repeated on every printed page -->
-			<div class="print-header" aria-hidden="true">Édition mensuelle — {formatMonth(report.monthKey)}</div>
+			<div class="print-header" aria-hidden="true">Édition mensuelle — {formatPeriodLong(report.monthKey)}</div>
 
 			<!-- Cover (~70vh): kicker + giant serif month + verdict lede + double rule -->
-			<header class="story-hero">
+			<header class="story-hero" style="--cover-h: {7000 / zoomState.pct}vh;">
 				<div class="flex flex-wrap items-center justify-between gap-3">
 					<p class="edition-kicker">Édition mensuelle</p>
 					<div class="no-print flex items-center gap-3">
+						<FreshnessChip />
 						<MonthNavigator {months} />
 						<ModuleOptionsButton module="rapport" />
 					</div>
 				</div>
 				<div class="story-hero-main">
-					<h1 class="serif edition-month story-month">{formatMonth(report.monthKey)}</h1>
-					<p class="serif story-lede">
-						{lede.before}{#if lede.amount}<em class="lede-key" style="color: {lede.color};">{lede.amount}</em>{/if}{lede.after}
-					</p>
-					{#if report.cutoffDay}
-						<!-- Current month: figures cut at the date, compared with the previous month at the same date -->
-						<p class="meta-xs mt-2">Édition provisoire, arrêtée au {report.cutoffDay} — comparaisons au {report.cutoffDay} du mois précédent.</p>
-					{/if}
+					<h1 class="serif edition-month story-month">{formatPeriodLong(report.monthKey)}</h1>
+					<div class="story-lead">
+						<div class="min-w-0">
+							<p class="serif story-lede">
+								{lede.before}{#if lede.amount}<em class="lede-key" style="color: {lede.color};">{lede.amount}</em>{/if}{lede.after}
+							</p>
+							{#if report.cutoffDay}
+								<!-- Current month: figures cut at the date, compared with the previous month at the same date -->
+								<p class="meta-xs mt-2">Édition provisoire, arrêtée au {report.cutoffDay} — comparaisons au {report.cutoffDay} du mois précédent.</p>
+							{/if}
+						</div>
+						<!-- The month's four flow figures as cover lines: each lights its chapter in the rail and jumps to it -->
+						<ul class="cover-figures" aria-label="Les flux du mois">
+							{#each coverFigures as f (f.label)}
+								<li>
+									<button type="button" class="cover-figure" title={f.title} onclick={() => scrollToChapter(f.chapter)} onpointerenter={() => (hintChapter = f.chapter)} onpointerleave={() => (hintChapter = null)} onfocus={() => (hintChapter = f.chapter)} onblur={() => (hintChapter = null)}>
+										<span class="cover-label">{f.label}</span>
+										<span class="serif cover-value" class:is-gain={f.gain}>{#if f.amount !== null}<LeadAmount value={f.amount} />{:else}{f.text}{/if}</span>
+									</button>
+								</li>
+							{/each}
+						</ul>
+					</div>
 				</div>
 				<div class="edition-rule" aria-hidden="true"></div>
 			</header>
@@ -422,11 +525,9 @@
 			<div class="report-section story-reveal mb-8" id="vue-ensemble" use:spy={'vue-ensemble'} use:reveal>
 				<span class="report-num" aria-hidden="true"></span>
 				<div>
-					<header class="report-section-head">
-						<h2 class="report-label">Vue d'ensemble</h2>
-					</header>
+					{@render chapterHead('vue-ensemble', "Vue d'ensemble")}
 					<section class="card hero-in-1 p-5">
-						<p class="serif text-xl leading-snug" style="color: {report.verdict.tone === 'teal' ? 'var(--accent)' : 'var(--accent-2)'};">
+						<p class="serif text-xl leading-snug" style="color: {report.verdict.tone === 'teal' ? 'var(--gain)' : 'var(--accent-2)'};">
 							{report.verdict.text}
 						</p>
 					</section>
@@ -437,9 +538,7 @@
 			<div class="report-section story-reveal mb-8" id="flux" use:spy={'flux'} use:reveal>
 				<span class="report-num" aria-hidden="true"></span>
 				<div>
-					<header class="report-section-head">
-						<h2 class="report-label">Flux du mois</h2>
-					</header>
+					{@render chapterHead('flux', 'Flux du mois')}
 					<section class="card hero-in-2 p-5">
 						<div class="grid grid-cols-2 gap-4 sm:grid-cols-4">
 							{#each [
@@ -454,7 +553,7 @@
 									{#if d}
 										<p
 											class="tabular mt-0.5 text-[12px] font-medium"
-											style="color: {d.up === row.goodUp ? 'var(--accent)' : 'var(--amber)'};"
+											style="color: {d.up === row.goodUp ? 'var(--gain)' : 'var(--debit)'};"
 											title="vs mois précédent"
 										>
 											{d.up ? '▲' : '▼'} {d.pct} %
@@ -473,7 +572,7 @@
 								{/if}
 								{#if report.previous?.savingsRate !== null && report.previous?.savingsRate !== undefined}
 									{@const diff = Math.round((report.current.savingsRate ?? 0) - report.previous.savingsRate)}
-									<p class="tabular mt-0.5 text-[12px] font-medium" style="color: {diff >= 0 ? 'var(--accent)' : 'var(--amber)'};">
+									<p class="tabular mt-0.5 text-[12px] font-medium" style="color: {diff >= 0 ? 'var(--gain)' : 'var(--debit)'};">
 										{diff >= 0 ? '▲' : '▼'} {Math.abs(diff)} pts
 									</p>
 								{/if}
@@ -496,9 +595,7 @@
 				<div class="report-section story-reveal mb-8" id="categories" use:spy={'categories'} use:reveal>
 					<span class="report-num" aria-hidden="true"></span>
 					<div>
-						<header class="report-section-head">
-							<h2 class="report-label">Catégories</h2>
-						</header>
+						{@render chapterHead('categories', 'Catégories')}
 						<section class="card hero-in-3 p-5">
 							<div class="space-y-4">
 								{#each report.topCategories as cat, i (cat.categoryId)}
@@ -535,9 +632,7 @@
 				<div class="report-section story-reveal mb-8" id="sous-categories" use:spy={'sous-categories'} use:reveal>
 					<span class="report-num" aria-hidden="true"></span>
 					<div>
-						<header class="report-section-head">
-							<h2 class="report-label">Sous-catégories</h2>
-						</header>
+						{@render chapterHead('sous-categories', 'Sous-catégories')}
 						<section class="card hero-in-3 p-5">
 							<ul class="space-y-3 text-sm">
 								{#each report.topSubcategories as sub, i (sub.subId)}
@@ -548,10 +643,10 @@
 											<span class="font-medium" style="color: var(--text);">{formatEUR(sub.current)}</span>
 											<span class="meta-xs"> · {fmtPct(sub.share)} % des sorties</span>
 											{#if d}
-												<!-- Spending: decrease = favourable (accent), increase = neutral (--debit) -->
+												<!-- Spending: decrease = good news (--gain), increase = neutral (--debit) -->
 												<span
 													class="ml-2 text-[12px] font-medium"
-													style="color: {d.up ? 'var(--debit)' : 'var(--accent)'};"
+													style="color: {d.up ? 'var(--debit)' : 'var(--gain)'};"
 													title="vs mois précédent ({formatEUR(sub.previous)})"
 												>
 													{d.up ? '▲' : '▼'} {d.pct} %
@@ -574,9 +669,7 @@
 				<div class="report-section story-reveal mb-8" id="releve" use:spy={'releve'} use:reveal>
 					<span class="report-num" aria-hidden="true"></span>
 					<div>
-						<header class="report-section-head">
-							<h2 class="report-label">Relevé annoté</h2>
-						</header>
+						{@render chapterHead('releve', 'Relevé annoté')}
 						<section class="card hero-in-3 p-5">
 							<ol class="statement">
 								{#each notes as n, i (n.kind + n.tx.booking_date + n.amount + i)}
@@ -597,9 +690,7 @@
 			<div class="report-section story-reveal" id="faits-marquants" use:spy={'faits-marquants'} use:reveal>
 				<span class="report-num" aria-hidden="true"></span>
 				<div>
-					<header class="report-section-head">
-						<h2 class="report-label">Faits marquants</h2>
-					</header>
+					{@render chapterHead('faits-marquants', 'Faits marquants')}
 					<section class="card hero-in-3 p-5">
 						<ul class="space-y-3 text-sm">
 							{#if report.biggest && notes.length === 0}
@@ -611,15 +702,24 @@
 							{#if report.budgetRespect}
 								<li class="story-reveal flex items-baseline justify-between gap-3" use:reveal={1}>
 									<span class="text-secondary">Respect du budget</span>
-									<span class="tabular font-medium" style="color: {report.budgetRespect.within === report.budgetRespect.total ? 'var(--accent)' : 'var(--amber)'};">
+									<span class="tabular font-medium" style="color: {report.budgetRespect.within === report.budgetRespect.total ? 'var(--gain)' : 'var(--amber)'};">
 										{report.budgetRespect.within}/{report.budgetRespect.total} catégories dans les enveloppes
+									</span>
+								</li>
+							{/if}
+							{#if health}
+								<li class="story-reveal flex items-baseline justify-between gap-3" use:reveal={3}>
+									<span class="text-secondary">Santé</span>
+									<span class="text-right font-medium">
+										<span class="tabular">{formatEUR(health.paid)}</span> payés par la Sécu{#if health.toInsured} <span class="meta-xs">({formatEUR(health.toInsured)} sur ton compte)</span>{/if}{#if health.deductibles} · <span class="tabular">{formatEUR(health.deductibles)}</span> de franchises{/if}
+										<span class="meta-xs block">depuis janvier : {formatEUR(health.yearPaid)} payés, {formatEUR(health.yearDeductibles)} de franchises</span>
 									</span>
 								</li>
 							{/if}
 							{#if report.incomeAvg3 !== null && report.incomeVsAvgPct !== null}
 								<li class="story-reveal flex items-baseline justify-between gap-3" use:reveal={2}>
 									<span class="text-secondary">Revenus vs moyenne 3 mois</span>
-									<span class="tabular font-medium" style="color: {report.incomeVsAvgPct >= 0 ? 'var(--accent)' : 'var(--amber)'};">
+									<span class="tabular font-medium" style="color: {report.incomeVsAvgPct >= 0 ? 'var(--gain)' : 'var(--amber)'};">
 										{formatPct(report.incomeVsAvgPct, 1, true)}
 										<span class="meta-xs">(moy. {formatEUR(report.incomeAvg3)})</span>
 									</span>
@@ -670,9 +770,11 @@
 			column-gap: 4rem;
 		}
 
+		/* align-self: a stretched grid item is as tall as its row and has no room left to stick */
 		.story-rail {
 			display: block;
 			position: sticky;
+			align-self: start;
 			top: 5rem;
 			padding-top: 4.5rem; /* roughly level with the first chapter */
 		}
@@ -723,11 +825,19 @@
 		opacity: 0.7;
 	}
 
+	/* The chapter a cover figure points at, while the pointer is on that figure */
+	.rail-item.rail-hint:not(.rail-active) {
+		color: var(--text);
+		border-left-color: var(--text-2);
+	}
+
 	/* ---- Cover (~70vh): controls row on top, title block centred, double rule at the bottom ---- */
+	/* --cover-h: 70vh divided by the app zoom (vh ignores the CSS zoom, the cover would outgrow the screen) */
 	.story-hero {
-		min-height: 70vh;
+		min-height: var(--cover-h, 70vh);
 		display: flex;
 		flex-direction: column;
+		container-type: inline-size;
 	}
 
 	.story-hero-main {
@@ -745,8 +855,99 @@
 		letter-spacing: -0.02em;
 	}
 
-	.story-lede {
+	/* Under the month: the lede on the left, the four flow figures on the right from 40rem of column */
+	.story-lead {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		align-items: end;
+		gap: 1.25rem 2.5rem;
 		margin-top: 1.2rem;
+	}
+
+	@container (min-width: 40rem) {
+		.story-lead {
+			grid-template-columns: minmax(0, 1fr) minmax(13rem, 17rem);
+		}
+	}
+
+	.cover-figures {
+		margin: 0;
+		padding: 0;
+		list-style: none;
+		border-top: 1px solid var(--hairline);
+	}
+
+	.cover-figure {
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 1rem;
+		width: 100%;
+		padding: 0.3rem 0;
+		border-bottom: 1px solid var(--border-subtle);
+		text-align: left;
+		cursor: pointer;
+	}
+
+	.cover-label {
+		font-size: 12px;
+		color: var(--text-2);
+		transition: color var(--motion-fast) ease;
+	}
+
+	.cover-figure:hover .cover-label,
+	.cover-figure:focus-visible .cover-label {
+		color: var(--text);
+	}
+
+	.cover-value {
+		font-size: clamp(19px, 2vw, 22px);
+		line-height: 1.25;
+		letter-spacing: -0.005em;
+		white-space: nowrap;
+	}
+
+	.cover-value.is-gain {
+		color: var(--gain);
+	}
+
+	/* Chapter heading: serif title and key figure on one line (overrides the uppercase .report-label of app.css) */
+	.chapter-head {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 0.1rem 1rem;
+	}
+
+	.chapter-title {
+		font-size: 19px;
+		font-weight: 400;
+		line-height: 1.25;
+		letter-spacing: -0.005em;
+		text-transform: none;
+		color: var(--text);
+	}
+
+	.chapter-key {
+		min-width: 0;
+		font-size: 15px;
+		line-height: 1.3;
+		color: var(--text);
+		text-align: right;
+	}
+
+	.chapter-key em {
+		font-style: italic;
+		color: var(--text-2);
+	}
+
+	.chapter-figure {
+		font-size: 17px;
+		white-space: nowrap;
+	}
+
+	.story-lede {
 		max-width: 38ch;
 		font-size: clamp(17px, 1.8vw, 20px);
 		line-height: 1.55;
@@ -897,7 +1098,8 @@
 			transition: none;
 		}
 
-		.rail-item {
+		.rail-item,
+		.cover-label {
 			transition: none;
 		}
 	}
@@ -917,6 +1119,12 @@
 
 		.story-hero {
 			min-height: 0;
+		}
+
+		.chapter-title,
+		.chapter-key,
+		.cover-value {
+			color: #1c1c1c !important;
 		}
 
 		.story-hero-main {

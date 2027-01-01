@@ -18,6 +18,9 @@
 	import { lighten } from '$lib/color';
 	import { parseNatixisPdf, KNOWN_FUNDS } from '$lib/pdfNatixis';
 	import { natixisState, saveNatixisNotice, saveNatixisPerfs, addManualHolding, getNatixisPayments, getNatixisPaymentsTotal, rememberNatixisPayment, getNatixisEstimate, saveNatixisSnapshot, getNatixisProjection } from '$lib/natixisHoldings.svelte';
+	import { todayIso } from '$lib/rangeCalendar';
+	import { INTEREPARGNE_KINDS, INTEREPARGNE_SAVINGS_URL, KIND_LABELS } from '$lib/interepargne';
+	import { installInterepargneScript, interepargneState, loadInterepargne } from '$lib/interepargne.svelte';
 
 	/**
 	 * 'Épargne salariale' section of the Patrimoine page (SPEC v14 §F.3): serif total on the valuation
@@ -30,13 +33,21 @@
 	let { show = () => true }: { show?: BlockShow } = $props();
 
 	let fileInput = $state<HTMLInputElement | null>(null);
+	/** Answers of Interépargne the browser script sent, the newest read of each kind. */
+	const interepargneReads = $derived(INTEREPARGNE_KINDS.flatMap((kind) => (interepargneState.status.reads[kind] ? [{ label: KIND_LABELS[kind], at: interepargneState.status.reads[kind]!.at }] : [])));
+	onMount(() => {
+		void loadInterepargne();
+		const again = () => void loadInterepargne();
+		window.addEventListener('focus', again);
+		return () => window.removeEventListener('focus', again);
+	});
 	let importing = $state(false);
 	let message = $state('');
 	let importError = $state('');
 	let manualOpen = $state(false);
 	/** 'Situation read on the Natixis website' form (today's total + cumulative payments). */
 	let snapOpen = $state(false);
-	let snapDate = $state(new Date().toISOString().slice(0, 10));
+	let snapDate = $state(todayIso());
 	let snapTotal = $state('');
 	let snapInvested = $state('');
 
@@ -190,7 +201,7 @@
 				<p class="meta-xs mt-1">
 					au {formatDate(stored.valuedAt)} · avant frais et prélèvements sociaux
 					{#if estimate && estimate.estimated && estimate.daysSince > 0}
-						· <span title="{estimate.base === 'snapshot' ? 'Situation saisie' : 'Valeur de l’avis'} prolongée au prorata des jours avec la performance annuelle des fonds (tableau des performances importé). Estimation, pas une valorisation.">≈ <span class="tabular font-medium" style="color: var(--text);">{formatEUR(estimate.total)}</span> estimé aujourd'hui</span>
+						· <span title="Estimation, pas une valorisation — {estimate.base === 'snapshot' ? 'Situation saisie' : 'Valeur de l’avis'} prolongée avec la performance annuelle des fonds">≈ <span class="tabular font-medium" style="color: var(--text);">{formatEUR(estimate.total)}</span> estimé aujourd'hui</span>
 					{:else if estimate && estimate.base === 'snapshot'}
 						· situation du {formatDate(estimate.baseDate)} : <span class="tabular font-medium" style="color: var(--text);">{formatEUR(estimate.total)}</span>
 					{/if}
@@ -200,14 +211,14 @@
 					<p class="mt-1 text-[13px]">
 						<span class="text-secondary">Versé</span> <span class="tabular font-medium">{formatEUR(estimate.invested)}</span>
 						<span class="text-secondary"> · gain</span>
-						<span class="tabular font-medium" style="color: {estimate.gain >= 0 ? 'var(--accent)' : 'var(--amber)'};">{estimate.gain >= 0 ? '+' : '−'}{formatEUR(Math.abs(estimate.gain))}{#if estimate.gainPct !== undefined} ({formatPct(estimate.gainPct, 1, true)}){/if}</span>
+						<span class="tabular font-medium" style="color: {estimate.gain >= 0 ? 'var(--gain)' : 'var(--amber)'};">{estimate.gain >= 0 ? '+' : '−'}{formatEUR(Math.abs(estimate.gain))}{#if estimate.gainPct !== undefined} ({formatPct(estimate.gainPct, 1, true)}){/if}</span>
 						{#if estimate.estimated}<span class="meta-xs"> estimé</span>{/if}
 					</p>
 				{/if}
 				{#if estimate && estimate.daysSince > 90}
 					<!-- Old notice: reminder to check the Natixis website -->
 					<p class="mt-1.5">
-						<a href="https://www.interepargne.natixis.com" target="_blank" rel="noopener" class="chip chip-amber" title="Téléchargez le dernier avis d'opération ou relevé de situation sur votre espace Natixis Interépargne, puis glissez-le ici">
+						<a href="https://www.interepargne.natixis.com" target="_blank" rel="noopener" class="chip chip-amber" title="Ouvrir votre espace Natixis Interépargne — Téléchargez le dernier avis ou relevé de situation, puis glissez-le ici">
 							Avis d'il y a {Math.round(estimate.daysSince / 30)} mois · mettre à jour
 						</a>
 					</p>
@@ -239,6 +250,19 @@
 			/>
 		</div>
 	</header>
+	<!-- Natixis Interépargne read by the browser script (#447): install link, then when each answer was last sent -->
+	<p class="meta-xs mb-3 flex flex-wrap items-center gap-x-2 gap-y-1" data-interepargne>
+		{#if interepargneReads.length > 0}
+			<span title="Le script Tampermonkey envoie depuis ton navigateur ce que le site affiche ; le total, les fonds et les disponibilités de cette carte viennent de la dernière lecture de l’épargne du jour, sauf si tu as importé un avis PDF depuis — Lu : {interepargneReads.map((r) => `${r.label} le ${formatDate(r.at.slice(0, 10))}`).join(' · ')}">Mis à jour depuis Interépargne · lu le {formatDate(interepargneReads[0]!.at.slice(0, 10))}</span>
+			<a class="underline" href={INTEREPARGNE_SAVINGS_URL} target="_blank" rel="noreferrer">Ouvrir Interépargne ↗</a>
+			<button type="button" class="cursor-pointer underline" title="Réinstaller le script Tampermonkey (nouvelle adresse de l’app, script perdu)" onclick={() => void installInterepargneScript()}>script</button>
+		{:else}
+			<span title="Un script Tampermonkey, dans ton navigateur, envoie à cette app l’épargne que le site affiche une fois que tu y es connecté. Il ne demande rien de plus au site et ne lit aucun identifiant">Interépargne : pas encore lu.</span>
+			<button type="button" class="cursor-pointer underline" onclick={() => void installInterepargneScript()}>Installer le script</button>
+			<a class="underline" href={INTEREPARGNE_SAVINGS_URL} target="_blank" rel="noreferrer">puis ouvrir Interépargne ↗</a>
+		{/if}
+		{#if interepargneState.error}<span style="color: var(--amber);" role="alert">{interepargneState.error}</span>{/if}
+	</p>
 
 	{#if message}
 		<p class="mb-4 text-sm" style="color: var(--accent);">{message}</p>

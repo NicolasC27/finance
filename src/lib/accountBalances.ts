@@ -41,6 +41,8 @@ export interface AccountView {
 	/** Signed sum of the current month. */
 	monthVar: number;
 	txCount: number;
+	/** Part of `balance` that comes from entries typed by hand, which the bank does not know yet. */
+	manualCounted?: number;
 }
 
 /** Readable fallback label when the registry does not know the id. */
@@ -61,13 +63,27 @@ function fallbackAccountLabel(id: string): string {
  * The balance starts from the freshest dated anchor and adds the operations booked after it, and
  * the quick entries of its very day (typed after the import or the reconciliation); pending ones
  * never:
- * - the statement's last balance_after (latest date wins; on equal dates the FIRST one met wins,
- *   CM exports are reverse-chronological);
+ * - the statement's last balance_after (latest date wins; on equal dates the end of the balance
+ *   chain, whatever the order of the rows or files: see dayEndBalance);
  * - a dated declared balance, when it is not older than that balance_after.
  * An undated declared balance (registry older than `balanceAt`) is only a fallback for an account
  * without any balance_after: it used to win forever and froze the home balance. Non-bank accounts
  * (Kraken, Natixis, Krak card) never come from the registry.
  */
+/**
+ * Balance at the end of a day from its rows carrying a balance_after: the row no other row follows
+ * (a row follows another when its balance minus its amount gives the other's balance). Exports in
+ * either order, or two files of the same day (copies of a row included), then give the same answer.
+ * Without a single end balance (rows that do not chain), the first row met wins, as CM exports are
+ * reverse-chronological.
+ */
+export function dayEndBalance(rows: readonly { amount: number; balance: number }[]): number | null {
+	if (!rows.length) return null;
+	const before = rows.map((r) => r.balance - r.amount);
+	const ends = new Set(rows.filter((r) => !before.some((b, j) => rows[j] !== r && Math.abs(b - r.balance) < 0.005)).map((r) => Math.round(r.balance * 100)));
+	return ends.size === 1 ? [...ends][0]! / 100 : rows[0]!.balance;
+}
+
 export function computeAccounts(txs: Transaction[], registry: AccountInfo[], now = new Date()): AccountView[] {
 	const nowKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 	interface Acc {
@@ -75,14 +91,14 @@ export function computeAccounts(txs: Transaction[], registry: AccountInfo[], now
 		monthVar: number;
 		txCount: number;
 		lastAt: string;
-		lastBalance: number | null;
-		ops: { date: string; amount: number; manual: boolean }[];
+		lastRows: { amount: number; balance: number }[];
+		ops: { date: string; amount: number; manual: boolean; unlisted: boolean }[];
 	}
 	const byAccount = new Map<string, Acc>();
 	const ensure = (id: string): Acc => {
 		let acc = byAccount.get(id);
 		if (!acc) {
-			acc = { flow: 0, monthVar: 0, txCount: 0, lastAt: '', lastBalance: null, ops: [] };
+			acc = { flow: 0, monthVar: 0, txCount: 0, lastAt: '', lastRows: [], ops: [] };
 			byAccount.set(id, acc);
 		}
 		return acc;
@@ -95,11 +111,12 @@ export function computeAccounts(txs: Transaction[], registry: AccountInfo[], now
 		const amount = signedAmount(tx);
 		acc.txCount++;
 		acc.flow = r2(acc.flow + amount);
-		acc.ops.push({ date: tx.booking_date, amount, manual: tx.source === 'manual' });
+		acc.ops.push({ date: tx.booking_date, amount, manual: tx.source === 'manual', unlisted: tx.source === 'bank-api' && tx.balance_after === undefined });
 		if (tx.booking_date.slice(0, 7) === nowKey) acc.monthVar = r2(acc.monthVar + amount);
-		if (tx.balance_after !== undefined && tx.booking_date > acc.lastAt) {
+		if (tx.balance_after !== undefined && tx.booking_date >= acc.lastAt) {
+			if (tx.booking_date > acc.lastAt) acc.lastRows = [];
 			acc.lastAt = tx.booking_date;
-			acc.lastBalance = tx.balance_after;
+			acc.lastRows.push({ amount, balance: tx.balance_after });
 		}
 	}
 	for (const info of registry) {
@@ -111,8 +128,11 @@ export function computeAccounts(txs: Transaction[], registry: AccountInfo[], now
 			const reg = registry.find((a) => a.id === id);
 			const label = reg?.label ?? fallbackAccountLabel(id);
 			const after = (from: string) => r2(acc.ops.reduce((sum, o) => (o.date > from || (o.manual && o.date === from) ? sum + o.amount : sum), 0));
-			const fromStatement = acc.lastBalance !== null;
-			const computed = fromStatement ? r2(acc.lastBalance! + after(acc.lastAt)) : acc.flow;
+			const lastBalance = dayEndBalance(acc.lastRows);
+			const fromStatement = lastBalance !== null;
+			/** Read from the bank on the statement's last day, after that statement was exported: its balance cannot include them. */
+			const sameDay = r2(acc.ops.reduce((sum, o) => (o.unlisted && o.date === acc.lastAt ? sum + o.amount : sum), 0));
+			const computed = fromStatement ? r2(lastBalance + after(acc.lastAt) + sameDay) : acc.flow;
 			const last4 = reg?.last4 ?? (/^cm-(?:\d{7})(\d{4})$/.exec(id)?.[1] || '••••');
 			let declared: number | undefined;
 			if (reg?.balance !== undefined) {
@@ -120,6 +140,8 @@ export function computeAccounts(txs: Transaction[], registry: AccountInfo[], now
 					if (!fromStatement || reg.balanceAt >= acc.lastAt) declared = r2(reg.balance + after(reg.balanceAt));
 				} else if (!fromStatement) declared = reg.balance;
 			}
+			const manualFrom = (from: string) => r2(acc.ops.reduce((sum, o) => (o.manual && o.date >= from ? sum + o.amount : sum), 0));
+			const manualCounted = declared !== undefined ? (reg?.balanceAt ? manualFrom(reg.balanceAt) : 0) : manualFrom(fromStatement ? acc.lastAt : '');
 			return {
 				id,
 				label,
@@ -130,7 +152,8 @@ export function computeAccounts(txs: Transaction[], registry: AccountInfo[], now
 				computedFrom: (fromStatement ? 'balance' : 'flow') as AccountView['computedFrom'],
 				balance: declared ?? computed,
 				monthVar: acc.monthVar,
-				txCount: acc.txCount
+				txCount: acc.txCount,
+				...(manualCounted ? { manualCounted } : {})
 			};
 		})
 		.sort((a, b) => b.balance - a.balance);

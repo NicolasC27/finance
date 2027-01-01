@@ -1,4 +1,4 @@
-import type { KrakenLedgerEntry } from './csvKraken';
+import { krakenParisDay, type KrakenLedgerEntry } from './csvKraken';
 import { isFiat, toEur } from './fiat';
 import { applyPerfEntries, emptyPerf, isRewardLine, netQty, summarizeLedger, type KrakenPerfState } from './krakenPerf';
 
@@ -52,10 +52,12 @@ export interface KrakenLedgerSummary {
 	 * a full refetch of ~20 pages every time).
 	 */
 	apiSyncedFrom?: string;
+	/** When the last API sync ran to the end (ms): the balances are known up to then. */
+	lastSyncAt?: number;
 }
 
 /** Compact ledger row kept to recompute the performance (chronological order guaranteed even when backfilling). */
-type CompactEntry = [txid: string, refid: string, at: string, type: string, subtype: string, asset: string, amount: number, fee: number, balance: number];
+type CompactEntry = [txid: string, refid: string, at: string, type: string, subtype: string, asset: string, amount: number, fee: number, balance: number, code?: string];
 
 /** Persisted shape: summary + txids already seen (idempotent re-import). */
 interface KrakenLedgerStore extends KrakenLedgerSummary {
@@ -66,8 +68,9 @@ interface KrakenLedgerStore extends KrakenLedgerSummary {
 
 export const LEDGER_KEY = 'budget:kraken-ledger';
 
-const compact = (e: KrakenLedgerEntry): CompactEntry => [e.txid, e.refid, e.at, e.type, e.subtype, e.asset, e.amount, e.fee, e.balance];
-const expand = (c: CompactEntry): KrakenLedgerEntry => ({ txid: c[0], refid: c[1], at: c[2], date: c[2].slice(0, 10), type: c[3], subtype: c[4], asset: c[5], amount: c[6], fee: c[7], balance: c[8] });
+/** The Kraken code is kept only when it says more than the symbol (« DOT.S », « XXBT »). */
+const compact = (e: KrakenLedgerEntry): CompactEntry => (e.code && e.code !== e.asset ? [e.txid, e.refid, e.at, e.type, e.subtype, e.asset, e.amount, e.fee, e.balance, e.code] : [e.txid, e.refid, e.at, e.type, e.subtype, e.asset, e.amount, e.fee, e.balance]);
+const expand = (c: CompactEntry): KrakenLedgerEntry => ({ txid: c[0], refid: c[1], at: c[2], date: krakenParisDay(c[2]) ?? c[2].slice(0, 10), type: c[3], subtype: c[4], asset: c[5], amount: c[6], fee: c[7], balance: c[8], ...(c[9] ? { code: c[9] } : {}) });
 
 function emptyStore(): KrakenLedgerStore {
 	return {
@@ -145,12 +148,16 @@ export function hasKrakenLedger(): boolean {
  * balances per asset come from the most recent row (timestamp).
  */
 export function mergeKrakenLedger(entries: KrakenLedgerEntry[]): number {
-	const store = krakenLedgerState.ledger;
+	const codes = new Map(entries.filter((e) => e.code && e.code !== e.asset).map((e) => [e.txid, e.code!]));
+	const saved = krakenLedgerState.ledger;
+	const withCodes = saved.entries.map((c): CompactEntry => (c[9] === undefined && codes.has(c[0]) ? [c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], codes.get(c[0])!] : c));
+	const upgraded = withCodes.some((c, i) => c !== saved.entries[i]);
+	const store: KrakenLedgerStore = upgraded ? { ...saved, entries: withCodes } : saved;
 	const seen = new Set(store.seenTxids);
 	const fresh = entries.filter((e) => e.txid && !seen.has(e.txid));
 	const kept = new Set(store.entries.map((c) => c[0]));
 	const toStore = entries.filter((e) => e.txid && !kept.has(e.txid));
-	if (fresh.length === 0 && toStore.length === 0) return 0;
+	if (fresh.length === 0 && toStore.length === 0 && !upgraded) return 0;
 	if (fresh.length === 0) {
 		const allEntries = [...store.entries.map(expand), ...toStore];
 		const nextEntries = [...store.entries, ...toStore.map(compact)];
@@ -222,14 +229,13 @@ export function mergeKrakenLedger(entries: KrakenLedgerEntry[]): number {
 }
 
 /**
- * Records that an API sync started at `fromIso` ran to the end: the history is
- * complete since that date (the oldest one is kept).
+ * Records that an API sync started at `fromIso` ran to the end, now: the history is
+ * complete since that date (the oldest one is kept) and up to this moment.
  */
 export function markApiSynced(fromIso: string): void {
 	const store = krakenLedgerState.ledger;
 	const current = store.apiSyncedFrom;
-	if (current && current <= fromIso) return;
-	const next: KrakenLedgerStore = { ...store, apiSyncedFrom: fromIso };
+	const next: KrakenLedgerStore = { ...store, apiSyncedFrom: current && current <= fromIso ? current : fromIso, lastSyncAt: Date.now() };
 	krakenLedgerState.ledger = next;
 	persist(next);
 }

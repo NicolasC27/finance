@@ -1,11 +1,13 @@
 import type { CategoryId, Transaction } from './types';
-import { txKey, bankCategoryFor, assignDupIndexes, type MerchantCategoryMap } from './categories';
+import { txKey, bankCategoryFor, assignDupIndexes, separateAccounts, type MerchantCategoryMap } from './categories';
 import { merchantKey } from './merchant';
+import { krakenKnown } from './csvKraken';
 import { isPending, isPlannedInstalment, loadDemoTransactions } from './data';
+import { undoable } from './undo.svelte';
 import { persistJson } from './storage';
 import { isStatementSource, skipKnownMovements } from './duplicateGuard';
 import { labelsMatch, matchQuickEntries } from './quickEntry';
-import { budgetState, clearOverride, moveTxOverrides, setOverride } from './budget.svelte';
+import { budgetState, clearOverride, moveTxOverrides, restoreSubOverrides, setOverride } from './budget.svelte';
 
 /**
  * Global transaction store: demo (JSON) ∪ imported (CSV/XLSX), deduplicated by txKey. Imported
@@ -40,6 +42,8 @@ export interface ImportFeedback {
 	knownElsewhere?: number;
 	/** Quick entries replaced by the matching bank operation of this import (undo: undoQuickMatches). */
 	quickMatched?: number;
+	/** New operations left out at the review (remembered as deleted: never proposed again). */
+	refused?: number;
 	at: number; // Date.now()
 }
 
@@ -79,10 +83,13 @@ class TxState {
 	loadError = $state('');
 	feedback = $state<ImportFeedback | null>(null);
 	/** Quick entries replaced by the latest import, with the category moved to the bank operation (undo). */
-	lastQuickMatches = $state.raw<{ manual: Transaction; bankKey: string; category?: CategoryId; moved?: boolean }[]>([]);
+	lastQuickMatches = $state.raw<QuickReplacement[]>([]);
 }
 
 export const txState = new TxState();
+
+undoable(IMPORTED_KEY, () => (txState.imported = loadImported()));
+undoable(DELETED_KEY, () => (txState.deletedKeys = loadDeleted()));
 
 /** Persists the imported transactions; false if the write failed (quota: reported by a toast). */
 function persistImported(): boolean {
@@ -190,6 +197,90 @@ export function getExistingKeys(): Set<string> {
 	return keySet;
 }
 
+/** What an import would do, read without writing anything (the review dialog shows it before addImported). */
+/** A quick entry replaced by a bank operation at import, kept for the undo. */
+export interface QuickReplacement {
+	manual: Transaction;
+	bankKey: string;
+	category?: CategoryId;
+	/** Subcategory chosen for the entry (null = « none »). */
+	subId?: string | null;
+	/** What the bank operation received from the entry (it had none of its own). */
+	copied?: { category: boolean; sub: boolean };
+	moved?: boolean;
+}
+
+export interface ImportPreview {
+	/** New operations, keys as addImported will compute them. */
+	fresh: Transaction[];
+	duplicates: number;
+	/** Lines of the file already there, with the operation they match. */
+	known: { tx: Transaction; existing: Transaction; enriches: boolean }[];
+	/** Duplicates that would bring bank categories to a line without. */
+	enriched: number;
+	resurrectedBlocked: number;
+	/** Lines of the file deleted earlier by the user. */
+	blocked: Transaction[];
+	knownElsewhere: number;
+	/** New operations that would replace a quick entry, by key. */
+	quickMatched: Set<string>;
+}
+
+/**
+ * Batch as addImported reads it: after the duplicate guard between statements and exports (either
+ * order, read when the import is applied so files reviewed before it count), strict duplicates ranked.
+ */
+function importBatch(incoming: Transaction[], imported: Transaction[], knownElsewhere: number): { batch: Transaction[]; knownElsewhere: number } {
+	const known = krakenKnown(incoming, imported);
+	incoming = known.kept;
+	knownElsewhere += known.skipped;
+	if (incoming.some(isStatementSource)) {
+		const guarded = skipKnownMovements(imported, incoming);
+		return { batch: separateAccounts(assignDupIndexes(guarded.kept), imported), knownElsewhere: knownElsewhere + guarded.skipped };
+	}
+	if (imported.some(isStatementSource)) {
+		const guarded = skipKnownMovements(imported, incoming, { seulementSi: isStatementSource });
+		return { batch: separateAccounts(assignDupIndexes(guarded.kept), imported), knownElsewhere: knownElsewhere + guarded.skipped };
+	}
+	return { batch: separateAccounts(assignDupIndexes(incoming), imported), knownElsewhere };
+}
+
+/** Batch operations a quick entry may be paired with: new ones only (neither known nor deleted earlier), with their index. */
+function pairable(batch: readonly Transaction[]): { tx: Transaction; i: number }[] {
+	return batch.map((tx, i) => ({ tx, i })).filter(({ tx }) => !keySet.has(txKey(tx)) && !deletedSet.has(txKey(tx)));
+}
+
+/** Quick entries paired with batch operations, as indexes in `manual` and in `batch`. */
+function pairQuickEntries(manual: readonly Transaction[], batch: readonly Transaction[]): { manual: number; incoming: number }[] {
+	const candidates = pairable(batch);
+	return matchQuickEntries(manual, candidates.map((c) => c.tx), (tx) => !!tx.quick_keep).map((m) => ({ manual: m.manual, incoming: candidates[m.incoming]!.i }));
+}
+
+/** Dry run of addImported: what is new, known, enriched or refused earlier, without touching the store. */
+export function previewImport(incoming: Transaction[], knownElsewhere = 0): ImportPreview {
+	const imported = txState.imported;
+	const { batch, knownElsewhere: known } = importBatch(incoming, imported, knownElsewhere);
+	const byKey = new Map(imported.map((tx) => [txKey(tx), tx]));
+	const allByKey = new Map(allTransactions.map((tx) => [txKey(tx), tx]));
+	const manual = imported.filter((tx) => tx.source === 'manual');
+	const quickMatched = new Set(pairQuickEntries(manual, batch).map((m) => txKey(batch[m.incoming]!)));
+	const preview: ImportPreview = { fresh: [], duplicates: 0, known: [], enriched: 0, resurrectedBlocked: 0, blocked: [], knownElsewhere: known, quickMatched };
+	for (const tx of batch) {
+		const key = txKey(tx);
+		if (deletedSet.has(key)) {
+			preview.resurrectedBlocked++;
+			preview.blocked.push(tx);
+		} else if (keySet.has(key)) {
+			preview.duplicates++;
+			const kept = byKey.get(key);
+			const enriches = !!kept && !kept.bank_category && !!(tx.bank_category || tx.bank_subcategory);
+			if (enriches) preview.enriched++;
+			preview.known.push({ tx, existing: allByKey.get(key) ?? tx, enriches });
+		} else preview.fresh.push(tx);
+	}
+	return preview;
+}
+
 /**
  * Adds imported transactions: skips duplicates (key already present) AND tombstones (deleted by
  * the user, not imported again), persists the new set and returns the feedback to show.
@@ -205,7 +296,8 @@ export function getExistingKeys(): Set<string> {
  */
 export function addImported(
 	incoming: Transaction[],
-	meta: { ignored: number; errors: string[]; fileName: string; accounts?: string[]; maskedTransfers?: number; knownElsewhere?: number }
+	meta: { ignored: number; errors: string[]; fileName: string; accounts?: string[]; maskedTransfers?: number; knownElsewhere?: number },
+	refuse: ReadonlySet<string> = new Set()
 ): ImportFeedback {
 	const fresh: Transaction[] = [];
 	let duplicates = 0;
@@ -214,18 +306,14 @@ export function addImported(
 	const importedIdx = new Map<string, number>();
 	txState.imported.forEach((tx, i) => importedIdx.set(txKey(tx), i));
 	const imported = [...txState.imported];
-	let knownElsewhere = meta.knownElsewhere ?? 0;
-	let lot = incoming;
-	if (!incoming.some(isStatementSource) && imported.some(isStatementSource)) {
-		const guarded = skipKnownMovements(imported, incoming, { seulementSi: isStatementSource });
-		lot = guarded.kept;
-		knownElsewhere += guarded.skipped;
-	}
-	const batch = assignDupIndexes(lot);
+	const planned = importBatch(incoming, imported, meta.knownElsewhere ?? 0);
+	const batch = planned.batch;
+	const knownElsewhere = planned.knownElsewhere;
 	const manualAt = imported.map((tx, i) => ({ tx, i })).filter((x) => x.tx.source === 'manual');
-	const matches = matchQuickEntries(manualAt.map((x) => x.tx), batch, (tx) => !!tx.quick_keep);
+	const matches = pairQuickEntries(manualAt.map((x) => x.tx), batch).filter((m) => !refuse.has(txKey(batch[m.incoming]!)));
+	const refusedKeys: string[] = [];
 	const replaced = new Set<number>();
-	const quickMatches: { manual: Transaction; bankKey: string; category?: CategoryId; moved?: boolean }[] = [];
+	const quickMatches: QuickReplacement[] = [];
 	for (const m of matches) {
 		const manual = manualAt[m.manual]!.tx;
 		const bank = batch[m.incoming]!;
@@ -233,13 +321,13 @@ export function addImported(
 		const bankKey = txKey(bank);
 		const manualKey = txKey(manual);
 		const category = budgetState.overrides[manualKey];
-		if (category) {
-			if (!budgetState.overrides[bankKey]) setOverride(bankKey, category);
-			clearOverride(manualKey);
-		}
+		const byTx = budgetState.subOverrides.byTx;
+		const subId = manualKey in byTx ? (byTx[manualKey] ?? null) : undefined;
+		const copied = { category: !!category && !(bankKey in budgetState.overrides), sub: subId !== undefined && !(bankKey in byTx) };
+		moveTxOverrides(manualKey, bank);
 		replaced.add(manualAt[m.manual]!.i);
 		const moved = keyMoveListeners.map((fn) => fn(manualKey, bankKey)).some(Boolean);
-		quickMatches.push({ manual, bankKey, ...(category ? { category } : {}), ...(moved ? { moved } : {}) });
+		quickMatches.push({ manual, bankKey, ...(category ? { category } : {}), ...(subId !== undefined ? { subId } : {}), copied, ...(moved ? { moved } : {}) });
 	}
 	if (replaced.size) {
 		const kept = imported.filter((_, i) => !replaced.has(i));
@@ -266,11 +354,17 @@ export function addImported(
 					enriched++;
 				}
 			}
+		} else if (refuse.has(key)) {
+			refusedKeys.push(key);
 		} else {
 			fresh.push(tx);
 		}
 	}
 	txState.imported = [...imported, ...fresh];
+	if (refusedKeys.length) {
+		txState.deletedKeys = [...txState.deletedKeys, ...refusedKeys].slice(-DELETED_CAP);
+		persistDeleted();
+	}
 	if (quickMatches.length) txState.lastQuickMatches = quickMatches;
 	const saved = persistImported();
 	const feedback: ImportFeedback = {
@@ -285,6 +379,7 @@ export function addImported(
 		...(meta.maskedTransfers !== undefined ? { maskedTransfers: meta.maskedTransfers } : {}),
 		...(knownElsewhere ? { knownElsewhere } : {}),
 		...(quickMatches.length ? { quickMatched: quickMatches.length } : {}),
+		...(refusedKeys.length ? { refused: refusedKeys.length } : {}),
 		at: Date.now()
 	};
 	txState.feedback = feedback;
@@ -296,25 +391,34 @@ export function addImported(
  * the bank operation when the statement is imported. Returns its key.
  */
 export function addQuickEntry(tx: Transaction): string {
-	return addQuickEntries([tx])[0]!;
+	return txKey(addQuickEntries([tx])[0]!);
 }
 
-/** Several quick entries in one write (a payment in several times). Returns their keys, in order. */
-export function addQuickEntries(txs: readonly Transaction[]): string[] {
-	const entries = txs.map((tx): Transaction => ({ ...tx, source: 'manual' }));
-	const keys = entries.map((tx) => txKey(tx));
-	const seen = new Set(keySet);
-	const fresh: Transaction[] = [];
-	entries.forEach((tx, i) => {
-		if (seen.has(keys[i]!)) return;
-		seen.add(keys[i]!);
-		fresh.push(tx);
+/** The same entries saved again within this delay are a double submission (double click, Enter twice), not a second purchase. */
+const DOUBLE_SUBMIT_MS = 1500;
+let lastQuickAdd: { sig: string; at: number; entries: Transaction[] } | null = null;
+
+/**
+ * Several quick entries in one write (a payment in several times). An entry identical to an
+ * operation already there (two coffees the same day) is ranked so both stay, unless it is the same
+ * save repeated at once. Returns the entries as stored, in order.
+ */
+export function addQuickEntries(txs: readonly Transaction[]): Transaction[] {
+	const sig = JSON.stringify(txs);
+	if (lastQuickAdd && lastQuickAdd.sig === sig && Date.now() - lastQuickAdd.at < DOUBLE_SUBMIT_MS && lastQuickAdd.entries.every((tx) => keySet.has(txKey(tx)))) return lastQuickAdd.entries;
+	const taken = new Set([...keySet, ...deletedSet]);
+	const entries = txs.map((tx): Transaction => {
+		let entry: Transaction = { ...tx, source: 'manual' };
+		for (let n = 1; taken.has(txKey(entry)); n++) entry = { ...tx, source: 'manual', dup_index: n };
+		taken.add(txKey(entry));
+		return entry;
 	});
-	if (fresh.length) {
-		txState.imported = [...txState.imported, ...fresh];
+	if (entries.length) {
+		txState.imported = [...txState.imported, ...entries];
 		persistImported();
 	}
-	return keys;
+	lastQuickAdd = { sig, at: Date.now(), entries };
+	return entries;
 }
 
 /** Removes a quick entry without a tombstone (undo right after saving: typing it again still works). */
@@ -382,7 +486,8 @@ export function onQuickEntryReplaced(fn: (from: string, to: string) => boolean):
 
 /**
  * Undoes the pairings of the latest import: the quick entries come back, flagged never to be paired
- * again, with their category; the bank operations stay.
+ * again, with their category and subcategory; the bank operations stay and lose what was copied onto
+ * them.
  */
 export function undoQuickMatches(): number {
 	const list = txState.lastQuickMatches;
@@ -392,6 +497,8 @@ export function undoQuickMatches(): number {
 	for (const m of list) {
 		const key = txKey({ ...m.manual, quick_keep: true });
 		if (m.category) setOverride(key, m.category);
+		if (m.copied?.category) clearOverride(m.bankKey);
+		if (m.subId !== undefined) restoreSubOverrides({ [key]: m.subId, ...(m.copied?.sub ? { [m.bankKey]: undefined } : {}) });
 		if (m.moved) for (const fn of keyMoveListeners) fn(m.bankKey, key);
 	}
 	txState.lastQuickMatches = [];

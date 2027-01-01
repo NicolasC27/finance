@@ -4,6 +4,7 @@ import {
 	effectiveOrder,
 	canvasesOf,
 	migrateDashboardSplit,
+	migrateHomeFigures,
 	migrateKpis,
 	pageHasChoices,
 	resetPageLayout,
@@ -63,7 +64,7 @@ function load() {
 	if (typeof localStorage === 'undefined') return { layout: sanitizeLayout(null), migrated: false };
 	try {
 		const clean = sanitizeLayout(JSON.parse(localStorage.getItem(KEY) ?? '{}'));
-		const layout = migrateDashboardSplit(migrateKpis(clean));
+		const layout = migrateHomeFigures(migrateDashboardSplit(migrateKpis(clean)));
 		return { layout, migrated: layout !== clean };
 	} catch {
 		return { layout: sanitizeLayout(null), migrated: false };

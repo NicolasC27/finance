@@ -1,0 +1,251 @@
+/* ---- « Instrument » design (#226): the opposite of the editorial look. One sans-serif, a top bar
+   instead of the sidebar, panels drawn with hairlines (no cards, no shadows, 2 px corners),
+   numbered section labels, one accent (electric green) and one alert colour (vermilion). Two
+   palettes of its own, Carbone (dark, default) and Craie (light); the colour themes are ignored.
+   Every rule hangs on `:root[data-design^='instrument']` so the editorial look is untouched, and the
+   specificity (0,2,0 and up) beats the theme token blocks whatever the cascade order. ---- */
+
+:root[data-design='instrument'] {
+	color-scheme: dark;
+	--bg: #121417;
+	--surface: #16191d;
+	--surface-2: #1d2126;
+	--hairline: rgba(232, 230, 225, 0.12);
+	--text: #e8e6e1;
+	--text-2: #8b8f98;
+	--text-3: #7f848d; /* 4.5:1 and more on the page: the small labels of the top bar stay readable */
+	--accent: #3ddc84; /* electric green: credits, active, links */
+	--gain: var(--accent); /* good news shares the one green of this look */
+	--accent-2: #ff5a36; /* vermilion: alerts */
+	--debit: #b9bcc3;
+	--beige: #9fa3ab;
+	--olive: #2a2f36;
+	--border-subtle: rgba(232, 230, 225, 0.07);
+	--accent-soft: rgba(61, 220, 132, 0.12);
+	--amber-soft: rgba(255, 90, 54, 0.12);
+	--shadow: none;
+	--shadow-soft: none;
+}
+
+/* Craie: chalk white, ink text, the two signals darkened to 4.5:1 and more on white */
+:root[data-design='instrument-craie'] {
+	color-scheme: light;
+	--bg: #f4f4f2;
+	--surface: #ffffff;
+	--surface-2: #eaeae6;
+	--hairline: rgba(20, 21, 22, 0.14);
+	--text: #141516;
+	--text-2: #5c6066;
+	--text-3: #696d74; /* 4.6:1 on the page (was 3:1) */
+	--accent: #0f7a3f; /* 5.1:1 on white */
+	--gain: var(--accent);
+	--accent-2: #c8371a; /* 4.9:1 on white */
+	--debit: #4a4e54;
+	--beige: #5c6066;
+	--olive: #a2a6ad;
+	--border-subtle: rgba(20, 21, 22, 0.07);
+	--accent-soft: rgba(15, 122, 63, 0.1);
+	--amber-soft: rgba(200, 55, 26, 0.1);
+	--shadow: none;
+	--shadow-soft: none;
+}
+
+/* ---- Type: Inter everywhere, no serif ---- */
+:root[data-design^='instrument'] body,
+:root[data-design^='instrument'] body :not(kbd):not(code):not(pre) {
+	font-family: 'Inter Variable', system-ui, -apple-system, sans-serif;
+}
+
+:root[data-design^='instrument'] .page-title {
+	font-size: 20px;
+	font-weight: 600;
+	line-height: 1.2;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+}
+
+:root[data-design^='instrument'] .kicker,
+:root[data-design^='instrument'] .edition-kicker {
+	font-style: normal;
+	font-size: 10px;
+	letter-spacing: 0.12em;
+	text-transform: uppercase;
+	color: var(--text-2);
+}
+
+:root[data-design^='instrument'] .serif {
+	font-weight: 600;
+	letter-spacing: -0.01em;
+}
+
+:root[data-design^='instrument'] .stat-amount {
+	font-size: clamp(18px, 1.7vw, 22px);
+	font-weight: 600;
+	letter-spacing: -0.02em;
+	font-variant-numeric: tabular-nums;
+}
+
+:root[data-design^='instrument'] .hero-line {
+	font-size: 14px;
+	font-weight: 500;
+	line-height: 1.4;
+}
+
+:root[data-design^='instrument'] .hero-var {
+	font-style: normal;
+	font-weight: 600;
+}
+
+:root[data-design^='instrument'] .edition-month,
+:root[data-design^='instrument'] .story-month {
+	font-weight: 600;
+	letter-spacing: -0.02em;
+}
+
+:root[data-design^='instrument'] .story-lede {
+	font-weight: 400;
+}
+
+/* ---- Numbered section labels: « 01 · FIL DU MOIS ». The editorial look moved to sentence-case
+   titles (#457); this one keeps its uppercase micro-label ---- */
+:root[data-design^='instrument'] .label-xs {
+	font-size: 10px;
+	font-weight: 500;
+	letter-spacing: 0.14em;
+	text-transform: uppercase;
+	color: var(--text-2);
+}
+
+/* The page sentence in the voice of this look: Inter, same size as the home line, no italics */
+:root[data-design^='instrument'] .page-sentence {
+	font-size: 14px;
+	font-weight: 500;
+	line-height: 1.4;
+	margin-top: -6px;
+}
+
+:root[data-design^='instrument'] .page-sentence em {
+	font-style: normal;
+}
+
+:root[data-design^='instrument'] .app-main {
+	counter-reset: panel;
+}
+
+:root[data-design^='instrument'] .label-xs::before {
+	counter-increment: panel;
+	content: counter(panel, decimal-leading-zero) ' · ';
+	display: inline;
+	width: auto;
+	height: auto;
+	margin-right: 0;
+	border-radius: 0;
+	background: none;
+	vertical-align: baseline;
+	color: var(--accent);
+	font-variant-numeric: tabular-nums;
+}
+
+/* ---- Surfaces: panels drawn with hairlines, 2 px corners, no shadow, no grain ---- */
+:root[data-design^='instrument'] .card {
+	border-radius: 2px;
+	box-shadow: none;
+}
+
+:root[data-design^='instrument'] .card-lift:hover,
+:root[data-design^='instrument'] .card-hover:hover {
+	transform: none;
+	box-shadow: none;
+	border-color: var(--text-3);
+}
+
+:root[data-design^='instrument'] .grain {
+	display: none;
+}
+
+:root[data-design^='instrument'] .rounded-md,
+:root[data-design^='instrument'] .rounded-lg,
+:root[data-design^='instrument'] .rounded-xl,
+:root[data-design^='instrument'] .rounded-2xl {
+	border-radius: 2px;
+}
+
+:root[data-design^='instrument'] .btn,
+:root[data-design^='instrument'] .input-surface,
+:root[data-design^='instrument'] .icon-btn,
+:root[data-design^='instrument'] .seg-pill,
+:root[data-design^='instrument'] .chip,
+:root[data-design^='instrument'] .mark,
+:root[data-design^='instrument'] .side-panel-docked,
+:root[data-design^='instrument'] .dialog-panel,
+:root[data-design^='instrument'] .toast-global {
+	border-radius: 2px;
+}
+
+:root[data-design^='instrument'] .mark-brand {
+	box-shadow: inset 0 0 0 1px var(--hairline);
+}
+
+/* ---- Status: a 2 px bar on the left instead of a tinted pill ---- */
+:root[data-design^='instrument'] .chip-amber,
+:root[data-design^='instrument'] .chip-accent {
+	background-color: transparent;
+	border-left: 2px solid currentColor;
+	border-radius: 0;
+	padding-left: 6px;
+	padding-right: 2px;
+}
+
+:root[data-design^='instrument'] .chip-amber {
+	color: var(--accent-2);
+}
+
+:root[data-design^='instrument'] .chip-accent {
+	color: var(--accent);
+}
+
+:root[data-design^='instrument'] .chip-muted,
+:root[data-design^='instrument'] .chip-outline {
+	border-radius: 2px;
+}
+
+/* Segmented choices (periods, views): underline the active one rather than fill it */
+:root[data-design^='instrument'] [role='group'] > .chip-accent[aria-pressed='true'] {
+	border-left: 0;
+	border-bottom: 2px solid var(--accent);
+	padding-left: 7px;
+	padding-right: 7px;
+}
+
+/* ---- Shell: the sidebar gives way to the top bar; the page uses the full width up to 1440 px ---- */
+:root[data-design^='instrument'] .sidebar {
+	display: none !important;
+}
+
+@media (min-width: 1024px) {
+	:root[data-design^='instrument'] .app-main {
+		margin-left: 0 !important;
+		padding-top: 72px;
+	}
+
+	:root[data-design^='instrument'] {
+		--top-offset: 63px;
+	}
+
+	:root[data-design^='instrument'] [data-tx-strip] {
+		display: none;
+	}
+}
+
+:root[data-design^='instrument'] .app-main > div {
+	max-width: 1440px;
+	padding-left: 20px;
+	padding-right: 20px;
+}
+
+/* Side panels and the command palette open under the top bar */
+@media (min-width: 1024px) {
+	:root[data-design^='instrument'] .side-panel-docked {
+		top: 72px;
+	}
+}

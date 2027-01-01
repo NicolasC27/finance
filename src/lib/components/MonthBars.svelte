@@ -2,13 +2,17 @@
 	import { onMount } from 'svelte';
 	import { formatEUR, formatEURCompact, formatMonth } from '$lib/format';
 	import { growArray } from '$lib/motion.svelte';
-	import { barPath, changePct } from '$lib/chartGeometry';
+	import { barPath } from '$lib/chartGeometry';
+	import { barScale, clampToScale, clipped } from '$lib/monthBarsScale';
 
 	/**
 	 * Signed monthly bars (savings: green above zero, amber below) with an optional second series as a
 	 * thin bar (invested savings) and a dashed average line. Bars grow from the zero line on first
-	 * render, morph when the data changes, have a rounded data end and the hovered month is
-	 * highlighted (others dim) with its change vs the previous month.
+	 * render, morph when the data changes, have a rounded data end and the hovered (or `active`) month
+	 * is highlighted while the others dim; its tooltip gives income, spending and balance. A partial
+	 * month (`partial`) is drawn as an outline and a `flagged` month (no income imported) in grey;
+	 * both stay out of the average line (`mean`, the page's own average figure when given). A partial
+	 * month does not set the scale: beyond it, its bar is cut at the edge with its amount written there.
 	 */
 	let {
 		months,
@@ -16,13 +20,51 @@
 		secondary = [],
 		secondaryLabel = '',
 		height = 180,
+		partial = [],
+		partialTitle = '',
+		mean = undefined,
+		income = [],
+		expenses = [],
+		flagged = [],
+		flaggedTitle = '',
+		active = null,
+		onHover,
 		onPick
-	}: { months: string[]; values: number[]; secondary?: number[]; secondaryLabel?: string; height?: number; onPick?: (monthIndex: number) => void } = $props();
+	}: {
+		months: string[];
+		values: number[];
+		secondary?: number[];
+		secondaryLabel?: string;
+		height?: number;
+		/** Indexes of the partial months (running, or an import that stops early). */
+		partial?: readonly number[];
+		/** Tooltip line of a partial month (« Relevé partiel, jusqu'au 22/10 »). */
+		partialTitle?: string;
+		/** Value of the dashed average line; by default the average of the complete months. */
+		mean?: number;
+		/** Income and spending of each month, shown in the tooltip. */
+		income?: number[];
+		expenses?: number[];
+		/** Indexes of months whose balance is not savings (no income imported), drawn in grey. */
+		flagged?: readonly number[];
+		flaggedTitle?: string;
+		/** Month highlighted while nothing is hovered (the page's chosen month). */
+		active?: number | null;
+		onHover?: (monthIndex: number | null) => void;
+		onPick?: (monthIndex: number) => void;
+	} = $props();
+	const isPartial = (i: number) => partial.includes(i);
+	const isFlagged = (i: number) => flagged.includes(i);
 
 	const PAD = { top: 8, right: 10, bottom: 24, left: 56 };
 	let container = $state<HTMLDivElement | null>(null);
 	let width = $state(0);
 	let hover = $state<number | null>(null);
+	const lit = $derived(hover ?? active);
+	function setHover(i: number | null) {
+		hover = i;
+		onHover?.(i);
+	}
 	/** Main and secondary values, grown then morphed together. */
 	const grown = growArray(() => [...values, ...secondary]);
 	const shown = $derived(grown.current.length === values.length + secondary.length ? grown.current : [...values, ...secondary]);
@@ -37,27 +79,31 @@
 
 	const geom = $derived.by(() => {
 		if (width < 80 || months.length === 0) return null;
-		const all = [...values, ...secondary];
-		const min = Math.min(0, ...all);
-		const max = Math.max(0, ...all);
+		const scale = barScale(values, secondary, partial);
+		const { min, max } = scale;
 		const span = max - min || 1;
+		const cut = values.some((v, i) => isPartial(i) && clipped(v, scale));
+		const top = PAD.top + (cut && values.some((v, i) => isPartial(i) && v > max) ? 14 : 0);
+		const bottom = PAD.bottom + (cut && values.some((v, i) => isPartial(i) && v < min) ? 14 : 0);
 		const innerW = width - PAD.left - PAD.right;
-		const innerH = height - PAD.top - PAD.bottom;
+		const innerH = height - top - bottom;
 		const slot = innerW / months.length;
 		const barW = Math.max(3, Math.min(26, slot * 0.55));
-		const yOf = (v: number) => PAD.top + (1 - (v - min) / span) * innerH;
+		const yOf = (v: number) => top + (1 - (clampToScale(v, scale) - min) / span) * innerH;
 		const zeroY = yOf(0);
-		const mean = values.length ? values.reduce((a, b) => a + b, 0) / values.length : 0;
+		const kept = values.filter((_, i) => !isPartial(i) && !isFlagged(i));
+		const avg = mean ?? (kept.length ? kept.reduce((a, b) => a + b, 0) / kept.length : 0);
 		const bars = months.map((m, i) => {
 			const v = values[i] ?? 0;
 			const sv = secondary[i] ?? 0;
 			const av = shown[i] ?? 0;
 			const asv = shown[values.length + i] ?? 0;
 			const x = PAD.left + slot * i + slot / 2;
-			return { i, m, x, v, sv, path: barPath(x - barW / 2, barW, zeroY, yOf(av), 4), spath: sv > 0 ? barPath(x + barW / 2 + 1, Math.max(2, barW * 0.3), zeroY, yOf(asv), 1.5) : '' };
+			const over = isPartial(i) && clipped(v, scale);
+			return { i, m, x, v, sv, over, endY: yOf(v), path: barPath(x - barW / 2, barW, zeroY, yOf(av), over ? 0 : 4), spath: sv > 0 ? barPath(x + barW / 2 + 1, Math.max(2, barW * 0.3), zeroY, yOf(asv), 1.5) : '' };
 		});
 		const every = months.length <= 12 ? 1 : months.length <= 24 ? 2 : 3;
-		return { bars, barW, slot, zeroY, meanY: yOf(mean), mean, every, labelY: height - 7 };
+		return { bars, barW, slot, zeroY, top, bottom, meanY: yOf(avg), mean: avg, every, labelY: height - 7 };
 	});
 
 	function shortMonth(key: string): string {
@@ -69,7 +115,7 @@
 
 <div bind:this={container} class="relative w-full" style="height: {height}px;">
 	{#if geom}
-		<svg {width} {height} class="block {onPick ? 'cursor-pointer' : ''}" role="img" aria-label="Épargne par mois" onmouseleave={() => (hover = null)}>
+		<svg {width} {height} class="block {onPick ? 'cursor-pointer' : ''}" role="img" aria-label="Épargne par mois" onmouseleave={() => setHover(null)}>
 			<line x1={PAD.left} x2={width - PAD.right} y1={geom.zeroY} y2={geom.zeroY} stroke="var(--text-secondary)" opacity="0.4" />
 			<text x={PAD.left - 8} y={geom.zeroY + 3.5} text-anchor="end" font-size="10" fill="var(--text-secondary)">0 €</text>
 			{#if Math.abs(geom.meanY - geom.zeroY) > 6}
@@ -80,34 +126,44 @@
 				<!-- hover area: the whole month slot -->
 				<rect
 					x={b.x - geom.slot / 2}
-					y={PAD.top}
+					y={geom.top}
 					width={geom.slot}
-					height={height - PAD.top - PAD.bottom}
-					fill={hover === b.i ? 'var(--text)' : 'transparent'}
-					opacity={hover === b.i ? 0.04 : 0}
+					height={height - geom.top - geom.bottom}
+					fill={lit === b.i ? 'var(--text)' : 'transparent'}
+					opacity={lit === b.i ? 0.04 : 0}
 					role="presentation"
-					onmouseenter={() => (hover = b.i)}
+					onmouseenter={() => setHover(b.i)}
 					onclick={() => onPick?.(b.i)}
 				/>
-				{#if b.path}
-					<path d={b.path} fill={b.v >= 0 ? 'var(--accent)' : 'var(--amber)'} class="bar pointer-events-none" style="opacity: {hover === null || hover === b.i ? 0.92 : 0.4};" />
+				{#if b.path && isPartial(b.i)}
+					<path d={b.path} fill="color-mix(in srgb, {b.v >= 0 ? 'var(--gain)' : 'var(--amber)'} 12%, transparent)" stroke={b.v >= 0 ? 'var(--gain)' : 'var(--amber)'} stroke-width="1.2" stroke-dasharray="3 2" class="bar pointer-events-none" style="opacity: {lit === null || lit === b.i ? 0.92 : 0.4};" />
+					{#if b.over}
+						{@const edge = b.x + 32 > width ? 'end' : b.x - 32 < PAD.left ? 'start' : 'middle'}
+						<text x={edge === 'end' ? b.x + geom.barW / 2 : edge === 'start' ? b.x - geom.barW / 2 : b.x} y={b.v > 0 ? b.endY - 4 : b.endY + 11} text-anchor={edge} font-size="10" fill={b.v >= 0 ? 'var(--gain)' : 'var(--amber)'} class="pointer-events-none tabular">{b.v > 0 ? '↑ +' : '↓ −'}{formatEURCompact(Math.abs(b.v))}</text>
+					{/if}
+				{:else if b.path}
+					<path d={b.path} fill={isFlagged(b.i) ? 'var(--text-secondary)' : b.v >= 0 ? 'var(--gain)' : 'var(--amber)'} class="bar pointer-events-none" style="opacity: {(lit === null || lit === b.i ? 0.92 : 0.4) * (isFlagged(b.i) ? 0.45 : 1)};" />
 				{/if}
 				{#if b.spath}
-					<path d={b.spath} fill="var(--text-secondary)" class="bar pointer-events-none" style="opacity: {hover === null || hover === b.i ? 0.6 : 0.3};" />
+					<path d={b.spath} fill="var(--text-secondary)" class="bar pointer-events-none" style="opacity: {lit === null || lit === b.i ? 0.6 : 0.3};" />
 				{/if}
 				{#if b.i % geom.every === 0}
-					<text x={b.x} y={geom.labelY} text-anchor="middle" font-size="10" fill="var(--text-secondary)">{shortMonth(b.m)}</text>
+					<text x={b.x} y={geom.labelY} text-anchor="middle" font-size="10" fill={lit === b.i ? 'var(--text)' : 'var(--text-secondary)'} font-weight={active === b.i ? 600 : 400}>{shortMonth(b.m)}</text>
 				{/if}
 			{/each}
 		</svg>
 		{#if hover !== null}
 			{@const b = geom.bars[hover]!}
-			{@const d = hover > 0 ? changePct(values[hover - 1]!, b.v) : null}
 			<div class="pointer-events-none absolute top-1 z-10 -translate-x-1/2 rounded-lg border px-3 py-2 text-xs" style="left: {Math.min(Math.max(b.x, 90), width - 90)}px; border-color: var(--border); background-color: var(--surface);">
 				<p class="mb-0.5 font-medium whitespace-nowrap text-secondary capitalize">{formatMonth(b.m)}</p>
-				<p class="tabular whitespace-nowrap font-medium" style="color: {b.v >= 0 ? 'var(--accent)' : 'var(--amber)'};">{b.v >= 0 ? '+' : '−'}{formatEUR(Math.abs(b.v))}</p>
-				{#if d !== null}<p class="meta-xs tabular whitespace-nowrap">{d > 0 ? '+' : d < 0 ? '−' : ''}{Math.abs(d).toLocaleString('fr-FR', { maximumFractionDigits: 0 })} % vs mois précédent</p>{/if}
-				{#if secondaryLabel && b.sv > 0}<p class="tabular whitespace-nowrap text-secondary">{secondaryLabel} {formatEUR(b.sv)}</p>{/if}
+				{#if income.length && expenses.length}
+					<p class="tabular flex justify-between gap-4 whitespace-nowrap"><span class="text-secondary">Revenus</span><span>{formatEUR(income[hover] ?? 0)}</span></p>
+					<p class="tabular flex justify-between gap-4 whitespace-nowrap"><span class="text-secondary">Dépenses</span><span>{formatEUR(expenses[hover] ?? 0)}</span></p>
+				{/if}
+				<p class="tabular flex justify-between gap-4 whitespace-nowrap font-medium"><span class="text-secondary font-normal">Solde</span><span style="color: {isFlagged(hover) ? 'var(--text-secondary)' : b.v >= 0 ? 'var(--gain)' : 'var(--amber)'};">{b.v >= 0 ? '+' : '−'}{formatEUR(Math.abs(b.v))}</span></p>
+				{#if secondaryLabel && b.sv > 0}<p class="tabular flex justify-between gap-4 whitespace-nowrap"><span class="text-secondary">{secondaryLabel}</span><span>{formatEUR(b.sv)}</span></p>{/if}
+				{#if isPartial(hover) && partialTitle}<p class="meta-xs mt-0.5 whitespace-nowrap">{partialTitle}</p>{/if}
+				{#if isFlagged(hover) && flaggedTitle}<p class="meta-xs mt-0.5 whitespace-nowrap" style="color: var(--amber);">{flaggedTitle}</p>{/if}
 			</div>
 		{/if}
 	{:else}

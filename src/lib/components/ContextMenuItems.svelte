@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { cssBox, cssViewport } from '$lib/zoom';
 	import { tick } from 'svelte';
 	import CategoryMark from './CategoryMark.svelte';
 	import { isSeparator, isSubmenu, placeSubmenu, type MenuAction, type MenuItem, type MenuSubmenu } from '$lib/contextMenuModel';
@@ -25,7 +26,8 @@
 	const subItems = $derived((open?.items ?? []).filter((s): s is MenuAction | { separator: true } => !!s));
 	const subStyle = $derived.by(() => {
 		if (!anchor) return '';
-		const p = placeSubmenu(anchor, subW, subH, window.innerWidth, window.innerHeight);
+		const view = cssViewport();
+		const p = placeSubmenu(cssBox(anchor), subW, subH, view.width, view.height);
 		return `left: ${p.left}px; top: ${p.top}px;${subW === 0 ? ' visibility: hidden;' : ''}`;
 	});
 

@@ -11,7 +11,11 @@ const COLLAPSE_KEY = 'budget:ui-collapse';
 const PRIVACY_KEY = 'budget:privacy';
 const COMPACT_ROWS_KEY = 'budget:compact-rows';
 const ACCOUNT_BADGES_KEY = 'budget:account-badges';
+const BALANCE_STRIP_KEY = 'budget:balance-strip';
 const BRAND_LOGOS_KEY = 'budget:brand-logos';
+const RAIL_LABELS_KEY = 'budget:rail-labels';
+const ENERGY_DETAIL_KEY = 'budget:energy-detail';
+const WEALTH_DETAIL_KEY = 'budget:wealth-detail';
 
 /** Display preference stored as 'on' / 'off' (`fallback` while nothing is stored). */
 function loadFlag(key: string, fallback: boolean): boolean {
@@ -49,14 +53,22 @@ function loadCollapse(): Record<string, boolean> {
 }
 
 export const uiState = $state({
-	/** Collapsed sidebar (64 px, icons only), persisted. */
+	/** Collapsed sidebar (icons only), persisted. */
 	sidebarCollapsed: loadSidebar(),
+	/** Collapsed sidebar shows a short name under each icon; persisted. */
+	railLabels: loadFlag(RAIL_LABELS_KEY, false),
+	/** Énergie opens on every tile instead of the essential view. */
+	energyDetail: loadFlag(ENERGY_DETAIL_KEY, false),
+	/** Patrimoine opens on every block instead of the essential view. */
+	wealthDetail: loadFlag(WEALTH_DETAIL_KEY, false),
 	/** Privacy mode: every amount masked (screen sharing, public place), persisted. */
 	privacy: loadFlag(PRIVACY_KEY, false),
 	/** Compact rows: long lists on one line per row, a colour dot for the mark, alternate tint; persisted. */
 	compactRows: loadFlag(COMPACT_ROWS_KEY, false),
 	/** Account badge on each row of Transactions; persisted. */
 	accountBadges: loadFlag(ACCOUNT_BADGES_KEY, true),
+	/** Balance strip under the header of every page but the home page (#316); persisted. */
+	balanceStrip: loadFlag(BALANCE_STRIP_KEY, true),
 	/** Brand logos on operation rows when the brand is known (else the category mark); persisted. */
 	brandLogos: loadFlag(BRAND_LOGOS_KEY, true),
 	/** Command palette open (Cmd/Ctrl+K). */
@@ -65,6 +77,8 @@ export const uiState = $state({
 	quickEntryOpen: false,
 	/** Sentence the quick entry starts with when it opens (a digit typed on a page, the row's details). */
 	quickEntryText: '',
+	/** Page whose own « ⚙ » panel was asked from Réglages (the page opens it and clears this). */
+	pageSettingsFor: null as string | null,
 	/** Kraken keys configuration modal. */
 	krakenModalOpen: false,
 	/** Keyboard shortcuts cheat sheet ('?' key). */
@@ -75,6 +89,12 @@ export const uiState = $state({
 	settingsOpen: false,
 	/** 'Imports' panel (right drawer): file drop, format recognised automatically. */
 	importPanelOpen: false,
+	/** 'Règles apprises' panel (right drawer), from Transactions, the palette or a right-click. */
+	rulesPanelOpen: false,
+	/** « Nouveautés » panel (right drawer): what changed in each version (#242). */
+	changelogOpen: false,
+	/** Rule to bring into view and highlight when the rules panel opens ('' for none). */
+	rulesFocus: '',
 	/** Settings section to scroll to when the dialog opens (« Tous les réglages des modules… »). */
 	settingsSection: null as 'modules' | null,
 	/** Options panel of a module (right drawer, ⚙ button of the module page). */
@@ -96,13 +116,15 @@ export const uiState = $state({
 	 * page opens the file picker.
 	 */
 	importRequest: null as 'cm' | 'natixis' | null,
+	/** Learned rule whose operations the Transactions page shows (« N op. » in the rules panel), consumed on arrival. */
+	txRule: null as string | null,
 	/** Search to prefill on the Transactions page. */
 	txSearch: null as string | null,
 	/**
 	 * Filter requested from the Transactions page (click on a donut segment, a Budget card…):
 	 * category, subcategory (null = 'Autres', no subcategory), date range. Consumed then reset to null.
 	 */
-	txFilter: null as { categoryId?: import('./types').CategoryId; subId?: string | null; from?: string; to?: string; vacationId?: string; minAmount?: number; maxAmount?: number; search?: string } | null,
+	txFilter: null as { categoryId?: import('./types').CategoryId; subId?: string | null; from?: string; to?: string; vacationId?: string; minAmount?: number; maxAmount?: number; search?: string; accountId?: string; tag?: string; type?: 'CRDT' | 'DBIT'; openKey?: string } | null,
 	/** Goal form prefill (link from the Advice card). */
 	goalPrefill: null as { name: string; targetAmount: number } | null,
 	/** Global toast (e.g. 'Opération supprimée — Annuler'), auto-closes after 5 s. */
@@ -117,7 +139,7 @@ export const uiState = $state({
 });
 
 /** Sections collapsed until the user chooses (Budget page density). */
-const COLLAPSED_BY_DEFAULT = new Set(['advisor', 'forecast', 'notes']);
+const COLLAPSED_BY_DEFAULT = new Set(['advisor', 'waterfall', 'notes']);
 
 /** Is section `id` collapsed? (default: expanded, except COLLAPSED_BY_DEFAULT) */
 export function isSectionCollapsed(id: string): boolean {
@@ -157,13 +179,54 @@ setPersistFailureHandler(() =>
  * is unavailable).
  */
 export function toggleSidebar(): void {
-	uiState.sidebarCollapsed = !uiState.sidebarCollapsed;
+	setSidebarCollapsed(!uiState.sidebarCollapsed);
+}
+
+function setSidebarCollapsed(collapsed: boolean): void {
+	uiState.sidebarCollapsed = collapsed;
 	if (typeof localStorage === 'undefined') return;
 	try {
-		localStorage.setItem(SIDEBAR_KEY, uiState.sidebarCollapsed ? 'collapsed' : 'expanded');
+		localStorage.setItem(SIDEBAR_KEY, collapsed ? 'collapsed' : 'expanded');
 	} catch {
 	}
 }
+
+/** Pages whose ⚙ is their own panel rather than the module options. */
+export const OWN_SETTINGS_PAGES: ReadonlySet<string> = new Set(['/energie', '/maison']);
+
+/** Takes a Réglages request for the ⚙ of the page at `path`: true once, then the request is gone. */
+export function pageSettingsAsked(path: string): boolean {
+	if (uiState.pageSettingsFor !== path) return false;
+	uiState.pageSettingsFor = null;
+	return true;
+}
+
+export type SidebarMode = 'full' | 'icons' | 'labels';
+
+export const SIDEBAR_MODE_LABELS: Record<SidebarMode, string> = { full: 'Complète', icons: 'Icônes', labels: 'Icônes + noms' };
+
+export const sidebarMode = (): SidebarMode => (!uiState.sidebarCollapsed ? 'full' : uiState.railLabels ? 'labels' : 'icons');
+
+/** Full sidebar, icons only, or icons with a short name under each (both collapsed); remembered. */
+export function setSidebarMode(mode: SidebarMode): void {
+	setSidebarCollapsed(mode !== 'full');
+	if (mode === 'full') return;
+	uiState.railLabels = mode === 'labels';
+	saveFlag(RAIL_LABELS_KEY, uiState.railLabels);
+}
+
+export function setWealthDetail(on: boolean): void {
+	uiState.wealthDetail = on;
+	saveFlag(WEALTH_DETAIL_KEY, on);
+}
+
+export function setEnergyDetail(on: boolean): void {
+	uiState.energyDetail = on;
+	saveFlag(ENERGY_DETAIL_KEY, on);
+}
+
+/** Width of the desktop sidebar in px: 196 expanded, 60 collapsed, 72 collapsed with names. */
+export const sidebarWidth = (): number => (!uiState.sidebarCollapsed ? 196 : uiState.railLabels ? 72 : 60);
 
 setPrivacySource(() => uiState.privacy);
 
@@ -188,6 +251,12 @@ export function toggleCompactRows(): void {
 export function toggleBrandLogos(): void {
 	uiState.brandLogos = !uiState.brandLogos;
 	saveFlag(BRAND_LOGOS_KEY, uiState.brandLogos);
+}
+
+/** Shows or hides the balance strip of the pages (#316) and remembers it. */
+export function toggleBalanceStrip(): void {
+	uiState.balanceStrip = !uiState.balanceStrip;
+	saveFlag(BALANCE_STRIP_KEY, uiState.balanceStrip);
 }
 
 /** Shows or hides the account badge on the rows of Transactions and remembers it. */

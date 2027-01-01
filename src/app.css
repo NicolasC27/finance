@@ -4,6 +4,15 @@
 @import '@fontsource/dm-serif-display/latin-ext-400.css';
 @import '@fontsource/dm-serif-display/latin-400-italic.css';
 @import '@fontsource/dm-serif-display/latin-ext-400-italic.css';
+@import './instrument.css';
+@import './magazine.css';
+@import './map.css';
+
+/* ---- Colour rule (one alert at a time, #221/#225) ----
+   amber (--amber / .chip-amber): the ONE thing to do now (overdue, over budget, the first item of the
+   attention queue) and destructive actions on hover only. accent (--accent / .chip-accent): credits,
+   the active element, something to read. Everything else, counts included, is neutral (.chip-muted,
+   .chip-outline, --text-2). When everything is amber, nothing is. */
 
 /* ---- Global density ('finesse'): the Tailwind scale is reduced by about 15 % (like the 80-85 %
    zoom users liked): spacing and text-xs/sm/base. Design-system px sizes are aligned below. */
@@ -35,6 +44,7 @@
 	--text-2: #8e8e8e; /* metadata only, never essential content */
 	--text-3: #6b6b66;
 	--accent: #c9a86c; /* champagne: credits, active elements, curves */
+	--gain: #7fc79a;
 	/* Terracotta: alerts, deficits, downward moves (NEVER red). The old amber #cd9b1f had the
 	   champagne hue (ΔE 6): '+28 %' and '−41 %' looked the same */
 	--accent-2: #d4724a;
@@ -74,6 +84,7 @@ html.light {
 	--text-2: #6b6b66;
 	--text-3: #8e8e8e;
 	--accent: #8a6d3b; /* darkened champagne (contrast) */
+	--gain: #1d6b3c;
 	--accent-2: #9c4a28; /* dark terracotta: 6:1 on the surface (ochre was 4.2:1) */
 	--debit: #66645b; /* 5.8:1 (was 4.36:1: 46 amount rows were below the AA threshold) */
 	--beige: #5c5747;
@@ -117,6 +128,7 @@ html[data-theme='ardoise'] {
 	--text-2: #8d9499;
 	--text-3: #6e767b;
 	--accent: #9db4b8; /* desaturated glacier, NOT a fintech blue */
+	--gain: #86c79f;
 	--accent-2: #c99b45; /* muted amber (alerts, never red) */
 	--debit: #9aa0a3;
 	--beige: #b9bfc2;
@@ -137,6 +149,7 @@ html[data-theme='foret'] {
 	--text-2: #8a948a;
 	--text-3: #6b746b;
 	--accent: #9caf88; /* sage */
+	--gain: #b9d86a;
 	--accent-2: #c9a227; /* moss gold */
 	--debit: #9aa295;
 	--beige: #b8bfae;
@@ -158,6 +171,7 @@ html[data-theme='sable'] {
 	--text-2: #71685a;
 	--text-3: #948a7a;
 	--accent: #9a6b3f; /* cognac */
+	--gain: #285f33;
 	--accent-2: #94452a; /* terracotta (ochre was confused with cognac) */
 	--debit: #686156; /* 5.7:1 (was 4.2:1) */
 	--beige: #6b5f4b;
@@ -181,13 +195,14 @@ html[data-theme='porcelaine'] {
 	--text: #12161e;
 	--text-2: #566072;
 	--text-3: #8891a0;
-	--accent: #1e339b; /* Sèvres blue */
+	--accent: #2743d6; /* Sèvres blue, bright enough to read as blue at 6 px (7.3:1 on white) */
+	--gain: #0b7040;
 	--accent-2: #bd3b0b; /* vermilion (alerts, never a pure red) */
 	--debit: #4b5565;
 	--beige: #5a6474;
 	--olive: #8a93a3;
 	--border-subtle: rgba(18, 22, 30, 0.07);
-	--accent-soft: rgba(30, 51, 155, 0.1);
+	--accent-soft: rgba(39, 67, 214, 0.1);
 	--amber-soft: rgba(189, 59, 11, 0.1);
 	--shadow-soft: 0 1px 2px rgba(18, 22, 30, 0.08);
 }
@@ -206,6 +221,7 @@ html[data-theme='porcelaine-nuit'] {
 	--text-2: #9ea5b3;
 	--text-3: #6d7584;
 	--accent: #8da7f7;
+	--gain: #5fd39a;
 	--accent-2: #f28c5c;
 	--debit: #a5abb8;
 	--beige: #c2c7d1;
@@ -231,6 +247,7 @@ html[data-theme='aube'] {
 	--text-2: #6b5f4e;
 	--text-3: #8d8170;
 	--accent: #c2430a; /* burnt orange — the single signal of the theme */
+	--gain: #1f6f43;
 	--accent-2: #9f1239; /* deep crimson (alerts): far from the orange */
 	--debit: #57503f;
 	--beige: #6b5f4b;
@@ -264,6 +281,27 @@ body {
 .serif {
 	font-family: 'DM Serif Display', Georgia, 'Times New Roman', serif;
 	font-weight: 400;
+}
+
+/* The page's conclusion in one serif sentence under its title (#459), the second clause in
+   italics. Shown on every design but Magazine, which sets the same sentence as a caption */
+.page-sentence {
+	flex-basis: 100%;
+	margin-top: -8px;
+	min-width: 0;
+	font-size: clamp(15px, 1.4vw, 17px);
+	line-height: 1.3;
+	color: var(--text);
+	text-wrap: balance;
+}
+
+.page-sentence em {
+	font-style: italic;
+	color: var(--text-2);
+}
+
+:root[data-design='magazine'] .page-sentence {
+	display: none;
 }
 
 /* Editorial page title (40-54 px, leading 1.1, tracking -0.01em) */
@@ -395,6 +433,12 @@ body {
 	color: var(--accent);
 }
 
+/* Good news about money (#458): a credit received, a positive balance, a gain. Never an action:
+   the accent keeps meaning selected, interactive, in focus */
+.text-gain {
+	color: var(--gain);
+}
+
 .text-debit {
 	color: var(--debit);
 }
@@ -403,25 +447,32 @@ body {
 	color: var(--accent-2);
 }
 
-/* Label hierarchy: uppercase 11 px, tracking 0.14em, text-2, accent ● prefix */
+/* Block title: sentence case, 12 px semibold in the text colour, no dot (#457). The uppercase
+   micro-label stays for table headers and groups (.label-plain) */
 .label-xs {
-	font-size: 10px;
-	text-transform: uppercase;
-	letter-spacing: 0.14em;
-	font-weight: 500;
-	color: var(--text-2);
+	font-size: 12px;
+	font-weight: 600;
+	letter-spacing: -0.005em;
+	color: var(--text);
 }
 
-/* Section header pattern: '● DÉPENSES DU MOIS' (6 px accent dot) */
-.label-xs::before {
-	content: '';
-	display: inline-block;
-	width: 6px;
-	height: 6px;
-	border-radius: 9999px;
-	background-color: var(--accent);
-	margin-right: 0.6em;
-	vertical-align: 0.12em;
+/* Section header with its icon (HeadingMark.svelte) instead of the dot */
+.label-marked {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.6em;
+}
+
+
+/* Portage cards (#270, #272): a glow of the block's colour behind the title only, gone before the
+   content, so opaque parts (sticky table columns) never sit on it */
+.block-tint {
+	background-image: radial-gradient(22rem 2.75rem at 0 0, color-mix(in srgb, var(--tint) var(--tint-strength, 16%), transparent), transparent);
+	background-repeat: no-repeat;
+}
+
+html:not(.light) .block-tint {
+	--tint-strength: 24%;
 }
 
 /* Uppercase micro-label WITHOUT a dot (table headers, groups, special cases) */
@@ -436,6 +487,18 @@ body {
 .meta-xs {
 	font-size: 11px;
 	color: var(--text-2);
+}
+
+/* Card title in sentence case, inside its card (Énergie style): 'Factures · 412 € payés' */
+.card-title {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	min-width: 0;
+	font-size: 11px;
+	font-weight: 500;
+	color: var(--text);
+	white-space: nowrap;
 }
 
 /* ---- Pill buttons ---- Primary: text/paper background with bg-coloured serif text. Secondary:
@@ -633,6 +696,16 @@ html[data-theme='aube'] .chip-accent {
 	color: var(--text-2);
 }
 
+/* Destructive text action (« Supprimer »): neutral at rest, amber on hover or focus only */
+.link-danger {
+	color: var(--text-2);
+	cursor: pointer;
+}
+.link-danger:hover,
+.link-danger:focus-visible {
+	color: var(--amber);
+}
+
 /* Keyboard key (sidebar, shortcuts cheat sheet) */
 .kbd {
 	font-family: inherit;
@@ -785,6 +858,14 @@ select.input-surface {
 /* Brand mark (BrandMark.svelte): the logo of a known brand on a white tile, whatever the theme,
    with a hairline ring; `--brand-ink` colours a single-shape or line glyph, and a line drawing
    (48-unit box) gets a stroke that reads at 16 px */
+/* Initial of a merchant without a logo, drawn on its category tint (MerchantMark, ScheduleMark) */
+.mark-initial {
+	font-size: calc(var(--mark-size) * 0.5);
+	font-weight: 600;
+	line-height: 1;
+	letter-spacing: -0.02em;
+}
+
 .mark-brand {
 	color: var(--brand-ink);
 	background-color: #ffffff;
@@ -814,6 +895,22 @@ select.input-surface {
 	stroke-width: 2.6;
 }
 
+/* ---- One row scale ----
+   Every list or table row of the app (`.rows > .row`: Transactions, Échéancier, Accueil, Analyse,
+   abonnements, Portage…) takes the same vertical padding, so rows have the same height from one
+   page to the next; the padded element is the cell (`td`), the row link (`a`) or the row itself
+   when it is one line (`.row-line`). Réglages › Lignes compactes tightens the scale everywhere. */
+:root {
+	--row-py: 5px;
+}
+
+.rows > .row > td,
+.rows > .row > a,
+.row-line {
+	padding-top: var(--row-py);
+	padding-bottom: var(--row-py);
+}
+
 /* ---- Compact rows (Réglages › Lignes compactes) ----
    Long lists on one line per row: the mark shrinks to a dot of its colour, rules give way to a
    tint on even rows, paddings tighten, second lines go (`.row-sub`) or join the first one
@@ -821,7 +918,7 @@ select.input-surface {
    `ul.rows > li.row`). The tint has no specificity (:where), so hover, the keyboard cursor and the
    selection keep the upper hand. Desktop widths only: on a phone the rows stay tall enough to tap. */
 @media (min-width: 768px) {
-	:where(html[data-compact-rows] .rows > :nth-child(even of .row)) {
+	:where(html[data-compact-rows] .rows:not(.calm) > :nth-child(even of .row)) {
 		background-color: color-mix(in srgb, var(--text) 4%, transparent);
 	}
 
@@ -829,10 +926,8 @@ select.input-surface {
 		border-color: transparent !important;
 	}
 
-	html[data-compact-rows] .rows > .row > td,
-	html[data-compact-rows] .rows > .row > a {
-		padding-top: 1px;
-		padding-bottom: 1px;
+	html[data-compact-rows] {
+		--row-py: 1px;
 	}
 
 	html[data-compact-rows] .rows .mark {
@@ -883,11 +978,11 @@ select.input-surface {
 		border-color: transparent;
 	}
 
-	html[data-compact-rows] .rows > .row:hover .input-surface {
+	html[data-compact-rows] .rows > .row:hover td:not(.cat-text) .input-surface {
 		border-color: var(--hairline);
 	}
 
-	html[data-compact-rows] .rows > .row .input-surface:focus {
+	html[data-compact-rows] .rows > .row td:not(.cat-text) .input-surface:focus {
 		border-color: var(--accent);
 	}
 }
@@ -926,57 +1021,6 @@ select.input-surface {
 	to {
 		opacity: 1;
 		transform: none;
-	}
-}
-
-/* ---- View Transitions (custom router): fade-through + one rise ---- */
-
-/* Only the page content moves (the sidebar stays still). The page carries one name before the swap
-   and another after it, so the two snapshots never morph into each other: the old page fades out
-   where it was, then (once it is gone) the new one fades in and rises once, in the direction of the sidebar order
-   (going down the list it rises, going up it comes down). */
-html[data-nav-dir] .app-main {
-	view-transition-name: page-out;
-}
-
-html[data-nav-dir][data-nav-in] .app-main {
-	view-transition-name: page-in;
-}
-
-::view-transition-old(root),
-::view-transition-new(root) {
-	animation: none;
-}
-
-::view-transition-old(page-out) {
-	animation: vt-page-out 90ms ease-in both;
-}
-
-::view-transition-new(page-in) {
-	animation: vt-page-in-up 260ms var(--ease-out) 90ms both;
-}
-
-html[data-nav-dir='up']::view-transition-new(page-in) {
-	animation-name: vt-page-in-down;
-}
-
-@keyframes vt-page-out {
-	to {
-		opacity: 0;
-	}
-}
-
-@keyframes vt-page-in-up {
-	from {
-		opacity: 0;
-		transform: translateY(12px);
-	}
-}
-
-@keyframes vt-page-in-down {
-	from {
-		opacity: 0;
-		transform: translateY(-12px);
 	}
 }
 
@@ -1598,4 +1642,152 @@ html[data-theme='aube'] .networth-glow::before {
 /* Native controls (checkboxes, radios, sliders) in theme colours: no more system blue */
 :root {
 	accent-color: var(--accent);
+}
+
+/* Linky meter colours shared by the Énergie illustrations (mixed with each theme's surfaces) */
+:root {
+	--linky-lime: color-mix(in srgb, var(--surface-2) 64%, #b5cf4c);
+	--linky-lime-hi: color-mix(in srgb, var(--surface) 70%, #c6dc62);
+	--linky-lcd: color-mix(in srgb, var(--surface) 78%, #cfe08a);
+	--use-base: color-mix(in srgb, var(--text) 30%, var(--surface));
+	--use-water: #1f9aa8;
+	--use-heating: #d0473f;
+	--use-washing: #8a63c9;
+	--use-plugs: #3f9a5c;
+	--use-cooking: #e0892b;
+	/* The unexplained rest, neutral */
+	--use-misc: color-mix(in srgb, var(--text) 16%, var(--surface));
+	/* Uses measured by a device where the day's split is drawn: metered plugs in the accent, Miele cycles in their own violet (told apart at a glance) */
+	--use-measured-plugs: var(--accent);
+	--use-measured-washing: color-mix(in oklab, var(--use-washing) 85%, var(--text));
+	/* Gas beside electricity (the accent): a fixed hue at the theme's own contrast, where relative colours are missing */
+	--gas: color-mix(in oklab, #3f7fbf 62%, var(--text));
+}
+
+/* Gas: the accent's lightness turned to the opposite side of the hue circle, so it never meets the electricity colour in any theme */
+@supports (color: oklch(from red l c h)) {
+	:root {
+		--gas: oklch(from var(--accent) l max(c, 0.09) calc(h + 165));
+	}
+}
+
+/* App-wide tooltip (src/lib/globalTip.ts): a light card in place of the browser's dark title bubble */
+.app-tip {
+	position: fixed;
+	z-index: 100;
+	display: flex;
+	max-width: 320px;
+	flex-direction: column;
+	gap: 2px;
+	padding: 6px 10px;
+	border: 1px solid var(--hairline);
+	border-radius: 8px;
+	background-color: var(--surface);
+	color: var(--text);
+	box-shadow: 0 6px 20px light-dark(rgb(0 0 0 / 0.12), rgb(0 0 0 / 0.35));
+	font-size: 12px;
+	line-height: 1.4;
+	overflow-wrap: anywhere;
+	white-space: pre-line;
+	pointer-events: none;
+	animation: app-tip-in 130ms ease-out both;
+}
+.app-tip[data-below] {
+	animation-name: app-tip-in-below;
+}
+.app-tip[data-glide] {
+	animation: none;
+}
+.app-tip-detail {
+	font-size: 11px;
+	color: var(--text-secondary);
+	animation: app-tip-unfold 160ms ease-out both;
+}
+/* A card with more takes the mouse (moving onto it opens the detail); it sits beside the element it
+   explains, never on it, so no click on that element is lost; an opened card keeps the mouse while it is read */
+.app-tip[data-more],
+.app-tip[data-open] {
+	pointer-events: auto;
+}
+.app-tip-plus::before {
+	position: absolute;
+	inset: -6px;
+	content: '';
+}
+.app-tip-plus {
+	position: relative;
+	display: inline-grid;
+	width: 14px;
+	height: 14px;
+	margin-left: 6px;
+	place-items: center;
+	border: 1px solid var(--hairline);
+	border-radius: 999px;
+	color: var(--text-secondary);
+	font-size: 11px;
+	line-height: 1;
+	vertical-align: 1px;
+}
+@keyframes app-tip-unfold {
+	from {
+		opacity: 0;
+	}
+}
+
+@keyframes app-tip-in {
+	from {
+		opacity: 0;
+		translate: 0 3px;
+	}
+}
+@keyframes app-tip-in-below {
+	from {
+		opacity: 0;
+		translate: 0 -3px;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.app-tip,
+	.app-tip-detail {
+		animation: none;
+	}
+}
+
+/* A settings section reached from its account card (#314): a short accent glow. */
+.section-flash {
+	border-radius: 8px;
+	animation: section-flash 1.2s ease-out;
+}
+@keyframes section-flash {
+	0% {
+		box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent);
+	}
+	100% {
+		box-shadow: 0 0 0 3px transparent;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.section-flash {
+		animation: none;
+	}
+}
+
+/* One chart language (#319, #458), on every theme: total spending in neutral ink (the home month
+   line), income in the gain colour, the selection or the day in focus in the accent, what is to come
+   hatched, over a faint track. A bar that stands for one category or one energy takes that colour,
+   lighter when it is not the one in focus. Charts read these instead of picking their own colours. */
+:root {
+	--chart-spend: color-mix(in srgb, var(--text) 45%, transparent);
+	--chart-spend-soft: color-mix(in srgb, var(--text) 18%, transparent);
+	--chart-income: var(--gain);
+	--chart-focus: var(--accent);
+	--chart-track: color-mix(in srgb, var(--text) 4%, transparent);
+	--chart-grid: var(--border-subtle);
+	--chart-ahead: repeating-linear-gradient(135deg, color-mix(in srgb, var(--text) 22%, transparent) 0 2px, transparent 2px 5px);
+}
+
+/* Operation hidden on screen (#337): blurred for a screen share, still counted everywhere */
+.tx-private {
+	filter: blur(5px);
+	user-select: none;
 }

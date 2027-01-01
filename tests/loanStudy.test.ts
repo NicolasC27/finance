@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { analyzeLoan, bankStudy, capacityTable, loanPayment, marketRate, maxLoanAmount, noHealthQuestionnaire, notaryFees, remainingIncomeThreshold, resolveLoan, suggestInsuranceRate, taeg, usuryCheck, verdictOf, weightedIncome, type StudyInput } from '../src/lib/loanStudy';
 import { readScenarios, simulate, type Change } from '../src/lib/whatIf';
+import type { UsuryTable } from '../src/lib/lendingRules';
 
 const TODAY = '2026-10-15';
 const loan = (c: Partial<Change>): Change => ({ id: 'l', type: 'loan', label: 'Prêt', amount: 0, rate: 0, months: 1, ...c });
@@ -49,16 +50,24 @@ test('resolveLoan: mortgage project, notary and usual fees', () => {
 	assert.equal(old.insurance.mode, 'none');
 });
 
+/** A fixed table: the quarterly update of the app's own does not touch this test. */
+const Q4_2026: UsuryTable = {
+	quarter: 'T4 2026',
+	since: '2026-10-01',
+	consumer: { upTo3000: 23.6, upTo6000: 15.76, above6000: 8.56 },
+	mortgage: { under10y: 4.09, from10to20y: 4.68, from20y: 5.4, variable: 5.52, bridge: 6.49 }
+};
+
 test('usuryCheck: categories, ceiling and stale table', () => {
-	assert.equal(usuryCheck('car', 20000, 60, 4.9, TODAY).ceiling, 8.56);
-	assert.equal(usuryCheck('personal', 2500, 12, 10, TODAY).ceiling, 23.6);
-	assert.equal(usuryCheck('personal', 5000, 24, 10, TODAY).ceiling, 15.76);
-	assert.equal(usuryCheck('mortgage', 200000, 119, 3, TODAY).ceiling, 4.09);
-	assert.equal(usuryCheck('mortgage', 200000, 239, 3, TODAY).ceiling, 4.68);
-	assert.equal(usuryCheck('mortgage', 200000, 240, 3, TODAY).ceiling, 5.4);
-	assert.equal(usuryCheck('mortgage', 200000, 300, 5.6, TODAY).ok, false);
-	assert.equal(usuryCheck('car', 20000, 60, 4.9, '2026-12-01').stale, false);
-	assert.equal(usuryCheck('car', 20000, 60, 4.9, '2027-03-01').stale, true);
+	assert.equal(usuryCheck('car', 20000, 60, 4.9, TODAY, Q4_2026).ceiling, 8.56);
+	assert.equal(usuryCheck('personal', 2500, 12, 10, TODAY, Q4_2026).ceiling, 23.6);
+	assert.equal(usuryCheck('personal', 5000, 24, 10, TODAY, Q4_2026).ceiling, 15.76);
+	assert.equal(usuryCheck('mortgage', 200000, 119, 3, TODAY, Q4_2026).ceiling, 4.09);
+	assert.equal(usuryCheck('mortgage', 200000, 239, 3, TODAY, Q4_2026).ceiling, 4.68);
+	assert.equal(usuryCheck('mortgage', 200000, 240, 3, TODAY, Q4_2026).ceiling, 5.4);
+	assert.equal(usuryCheck('mortgage', 200000, 300, 5.6, TODAY, Q4_2026).ok, false);
+	assert.equal(usuryCheck('car', 20000, 60, 4.9, '2026-12-01', Q4_2026).stale, false);
+	assert.equal(usuryCheck('car', 20000, 60, 4.9, '2027-03-01', Q4_2026).stale, true);
 });
 
 test('market rates, insurance rates by age, Lemoine', () => {

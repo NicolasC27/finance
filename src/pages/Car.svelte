@@ -1,6 +1,6 @@
 <script lang="ts">
 	import DateField from '$lib/components/DateField.svelte';
-	import PageTitle from '$lib/components/PageTitle.svelte';
+	import PageHeader from '$lib/components/PageHeader.svelte';
 	import ModuleOptionsButton from '$lib/components/ModuleOptionsButton.svelte';
 	import Block from '$lib/components/Block.svelte';
 	import TileCanvas from '$lib/components/TileCanvas.svelte';
@@ -17,13 +17,15 @@
 	import { formatDate, formatEUR } from '$lib/format';
 	import { assetsState, logKm, removeKm, updateAsset } from '$lib/assets.svelte';
 	import { KM_SOURCES, VALUE_SOURCES, shortValueSource, type Asset, type KmReading, type ValueSource } from '$lib/assets';
-	import { firstRegistrationOf, marketValue, patchClearValue, plateDate, valuationLinks, priceTrend, type Milestone } from '$lib/vehicle';
+	import { firstRegistrationOf, marketValue, patchClearValue, plateDate, valuationLinks, priceTrend, type CostItem, type Milestone } from '$lib/vehicle';
+	import { carCaption } from '$lib/captions';
 	import { vehicleSheet } from '$lib/car.svelte';
 	import { prepareQuestion } from '$lib/ai.svelte';
 	import { navigate, pageSnapshot } from '$lib/router.svelte';
 	import { onMount } from 'svelte';
 	import { refreshValuation, autoState, automateVehicle, confirmValue, ignoreProposal, importCarDocuments, retainValue, acceptProposal } from '$lib/carAuto.svelte';
 	import { showToast, uiState, showSuccess } from '$lib/ui.svelte';
+	import { todayIso } from '$lib/rangeCalendar';
 
 	/**
 	 * Vehicle sheet: visual (illustration or photo), plate and identity; valuation (range, comparable
@@ -33,8 +35,9 @@
 	 * via car.svelte.ts.
 	 */
 
-	const today = new Date().toISOString().slice(0, 10);
-	const CAR_COLOR = getCategory('voiture').color;
+	const today = todayIso();
+	/** Colour of the « Voiture » category, toned for the theme: the page's main series (odometer, cost bar, your car among the ads). */
+	const carColor = $derived(getCategory('voiture').color);
 
 	const vehicles = $derived(assetsState.biens.filter((b) => b.type === 'vehicule').sort((a, b) => b.purchaseDate.localeCompare(a.purchaseDate)));
 	let selectedId = $state<string | null>(null);
@@ -73,6 +76,37 @@
 	const perKm = $derived(cost && km.moyenne ? (cost.total * 12) / km.moyenne : null);
 	const lossPerMonth = $derived(cost?.perte.parMois ?? 0);
 	const valuation = $derived(v?.vehicle?.cote);
+
+	/** Short names of the cost items under the car (the full label stays in the tooltip and in the table). */
+	const SHORT_COST_LABELS: Record<CostItem, string> = { amortissement: 'Perte de valeur', credit: 'Crédit', assurance: 'Assurance', entretien: 'Entretien', carburant: 'Carburant', peages: 'Péages', equipement: 'Équipement', autres: 'Autres' };
+	/** Share of the car's colour in the lightest segment of the cost bar. */
+	const TINT_FLOOR = 36;
+
+	/**
+	 * Monthly cost split by item, biggest first: each part in a tint of the car's colour (the darkest
+	 * for the biggest), the loss of value hatched since no money leaves the account for it.
+	 */
+	const costParts = $derived.by(() => {
+		if (!cost) return [];
+		const lines = cost.lignes.filter((l) => l.parMois > 0).sort((a, b) => b.parMois - a.parMois);
+		const sum = lines.reduce((s, l) => s + l.parMois, 0);
+		return lines.map((l, i) => {
+			const mix = lines.length > 1 ? Math.round(100 * (TINT_FLOOR / 100) ** (i / (lines.length - 1))) : 100;
+			const fill = l.poste === 'amortissement' ? `repeating-linear-gradient(135deg, ${carColor} 0 2px, color-mix(in oklab, ${carColor} 22%, var(--surface)) 2px 5px)` : `color-mix(in oklab, ${carColor} ${mix}%, var(--surface))`;
+			return { ...l, short: l.label.startsWith('Intérêts') ? 'Intérêts' : SHORT_COST_LABELS[l.poste], share: l.parMois / sum, fill };
+		});
+	});
+	const costFill = $derived(new Map(costParts.map((p) => [p.poste, p.fill])));
+	/** Cost item under the pointer, on the bar or in the table: the two answer each other. */
+	let hoveredCost = $state<CostItem | null>(null);
+	const costTitle = (p: (typeof costParts)[number]) => `${p.label} · ${formatEUR(p.parMois)} par mois — ${pct(p.share)} du coût · ${formatEUR(p.total)} depuis l’achat`;
+
+	/** The page's sentence: what the car costs a month and a kilometre, and its first cost item. */
+	const sentence = $derived.by(() => {
+		if (!cost) return null;
+		const top = costParts[0];
+		return carCaption({ perMonth: cost.total, perKm, countsLoss: cost.countsLoss, top: top ? { label: top.label, amount: top.parMois } : null });
+	});
 	const inspection = $derived(milestones.find((e) => e.id === 'ct'));
 
 	/** First registration: registration document, otherwise estimated from the plate series. */
@@ -319,7 +353,8 @@
 	const IDENTITY_ELEMENTS: BlockElement[] = [
 		{ id: 'visuel', label: 'Illustration ou photo' },
 		{ id: 'infos', label: "Infos d'achat (prix, immatriculation, km)" },
-		{ id: 'chiffres', label: 'Chiffres clés (valeur, coût, CT)' }
+		{ id: 'chiffres', label: 'Chiffres clés (valeur, coût, CT)' },
+		{ id: 'cout', label: 'Coût par mois en une barre' }
 	];
 	const VALUATION_ELEMENTS: BlockElement[] = [
 		{ id: 'fourchette', label: 'Fourchette reprise / particulier / pro' },
@@ -394,9 +429,8 @@
 	});
 </script>
 
-<header class="mb-3 flex flex-wrap items-end justify-between gap-3">
-	<PageTitle title="Voiture" />
-	<div class="flex flex-wrap items-center gap-2">
+<PageHeader title="Voiture" freshness={false} sentence={v ? sentence : null} sentenceTitle={cost ? `Moyenne depuis l’achat — ${cost.mois.toLocaleString('fr-FR')} mois${cost.countsLoss ? '' : ' · argent sorti de ton compte'}` : ''}>
+	{#snippet tools()}
 		{#if vehicles.length > 1}
 			<div class="flex overflow-hidden rounded-md border text-[12px]" style="border-color: var(--border);" role="group" aria-label="Véhicule">
 				{#each vehicles as x (x.id)}
@@ -417,8 +451,8 @@
 			}}
 		/>
 		<ModuleOptionsButton module="voiture" />
-	</div>
-</header>
+	{/snippet}
+</PageHeader>
 
 <svelte:window
 	ondragover={(e) => {
@@ -486,8 +520,8 @@
 				<Block page="voiture" {id} defaults={BLOCKS} title="Ta voiture" size="XL" sizes={['L', 'XL']} elements={IDENTITY_ELEMENTS} class="!p-0">
 					{#snippet children(show, _size, box)}
 						<!-- Identity: visual (relief on hover), plate, key figures; side by side from 40rem of tile width -->
-						<div class="@container" style:min-height={box ? `${box.h}px` : null}>
-							<div class="identite grid min-h-[inherit] items-stretch @min-[40rem]:grid-cols-12" class:identite-pleine={!!box && show('visuel')}>
+						<div class="identite-col @container" style:min-height={box ? `${box.h}px` : null}>
+							<div class="identite grid items-stretch @min-[40rem]:grid-cols-12" class:identite-pleine={!!box && show('visuel')}>
 								{#if show('visuel')}
 									<div
 										class="scene relative @min-[40rem]:col-span-7"
@@ -548,7 +582,7 @@
 										<div class="flex flex-wrap gap-1.5 text-[11px]">
 											{#if v.vehicle?.boughtUsed !== undefined}<span class="chip chip-muted">{v.vehicle.boughtUsed ? 'Achetée d’occasion' : 'Achetée neuve'}</span>{/if}
 											<span class="chip chip-muted">{formatEUR(v.purchasePrice)} le {formatDate(v.purchaseDate)}</span>
-											{#if registration}<span class="chip chip-muted" title={registration.estimee ? 'Estimée d’après la série de la plaque : la carte grise (case B) donne la date exacte' : 'Carte grise, case B'}>1re immatriculation {registration.estimee ? `≈ ${monthLabel(registration.date)}` : formatDate(registration.date)}</span>{/if}
+											{#if registration}<span class="chip chip-muted" title={registration.estimee ? 'Estimée d’après la série de la plaque — La carte grise (case B) donne la date exacte' : 'Carte grise, case B'}>1re immatriculation {registration.estimee ? `≈ ${monthLabel(registration.date)}` : formatDate(registration.date)}</span>{/if}
 											{#if kmReference}<span class="chip chip-muted" title={kmEstimated ? 'Estimé depuis le dernier relevé (rythme, carburant, péages)' : ''}>{kmToday !== null ? `${kmEstimated ? '≈ ' : ''}${formatKm(kmToday)}${kmEstimated ? ' (estimé)' : ''}` : `${formatKm(kmReference)} supposés`}</span>{/if}
 										</div>
 									{/if}
@@ -559,14 +593,14 @@
 												<dt class="label-xs">Valeur retenue</dt>
 												<dd class="amount-md tabular mt-1">{retained ? formatEUR(retained.valeur) : '—'}</dd>
 												{#if retained?.theorique}
-													<dd class="meta-xs" title="Prix payé (options et peinture comprises) × effet de l'âge × effet des km{modulesState.car.marketEffect ? ' × effet du marché de l’occasion' : ''}, chacun comparé au jour de l'achat{ageSource ? ` · mise en circulation ${ageSource.source === 'carte grise' ? 'du' : 'estimée'} ${formatDate(ageSource.date)} (${ageSource.source})` : ''}">estimation théorique {theoryLabel}{#if ageSource && ageSource.source !== 'carte grise'} · âge estimé ({ageSource.source}){/if}</dd>
+													<dd class="meta-xs" title="Prix payé × effets âge, km{modulesState.car.marketEffect ? ', marché' : ''} — Chacun comparé au jour de l'achat{ageSource ? ` ; mise en circulation ${ageSource.source === 'carte grise' ? 'du' : 'estimée'} ${formatDate(ageSource.date)}` : ''}">estimation théorique {theoryLabel}{#if ageSource && ageSource.source !== 'carte grise'} · âge estimé ({ageSource.source}){/if}</dd>
 												{:else if retained}
 													<dd class="meta-xs flex flex-wrap items-center gap-1">
 														<span>{shortValueSource(retained.source)}{retained.date ? ` du ${shortDate(retained.date)}` : ''}</span>
 														{#if retained.tracked}<span class="chip {retained.confirmee ? 'chip-muted' : 'chip-amber'} px-1.5 py-0 text-[10px]">{retained.confirmee ? 'validée' : 'à confirmer'}</span>{/if}
-														{#if retained.aRevalider}<span class="chip chip-muted px-1.5 py-0 text-[10px]" title="Valeur de plus de {modulesState.car.revalidateMonths} mois : une offre de reprise ou une cote récente la remettra à jour">à revalider</span>{/if}
+														{#if retained.aRevalider}<span class="chip chip-muted px-1.5 py-0 text-[10px]" title="Valeur de plus de {modulesState.car.revalidateMonths} mois — Une offre de reprise ou une cote récente la remettra à jour">à revalider</span>{/if}
 													</dd>
-													{#if computed !== null}<dd class="meta-xs" title="Prix payé (options et peinture comprises) × effet de l'âge × effet des km{modulesState.car.marketEffect ? ' × effet du marché' : ''}, chacun comparé au jour de l'achat">calcul : {formatEUR(computed)}</dd>{/if}
+													{#if computed !== null}<dd class="meta-xs" title="Prix payé × effets âge, km{modulesState.car.marketEffect ? ', marché' : ''} — Chacun comparé au jour de l'achat">calcul : {formatEUR(computed)}</dd>{/if}
 												{/if}
 											</div>
 											<div class="min-w-0">
@@ -590,7 +624,7 @@
 												<button
 													type="button"
 													class="btn btn-secondary btn-sm"
-													title="Retire la valeur retenue : la valeur calculée (âge + km + marché, ou taux fixe selon les options) s'applique de nouveau"
+													title="Revenir à la valeur calculée — Âge, km et marché, ou taux fixe selon les options"
 													onclick={() => {
 														if (!v) return;
 														const id = v.id;
@@ -599,7 +633,7 @@
 														showToast('Valeur retirée : retour à la valeur calculée', 'Annuler', () => updateAsset(id, before));
 													}}>Revenir au calcul</button>
 											{/if}
-											<button type="button" class="btn btn-secondary btn-sm" disabled={valuationRunning} onclick={requestEstimate} title="L'Analyse IA cherche des annonces comparables (modèle, version, année, km ; ni plaque ni données bancaires). Le résultat reste une proposition à valider.">
+											<button type="button" class="btn btn-secondary btn-sm" disabled={valuationRunning} onclick={requestEstimate} title="L'IA cherche des annonces comparables — Envoie modèle, version, année et km, ni plaque ni banque ; résultat à valider">
 												{valuationRunning ? 'Recherche des annonces…' : 'Demander une estimation'}
 											</button>
 										</div>
@@ -614,6 +648,26 @@
 									{/if}
 								</div>
 							</div>
+							{#if show('cout') && cost && costParts.length}
+								<!-- Monthly cost as one bar under the car: a segment per item, answering the rows of « Coût par mois » -->
+								<div class="cost-strip" class:has-focus={hoveredCost !== null}>
+									<div class="cost-bar" role="img" aria-label="Coût par mois {formatEUR(cost.total)} : {costParts.map((p) => `${p.label} ${formatEUR(p.parMois)}`).join(', ')}">
+										{#each costParts as p (p.poste)}
+											<i class="cost-seg" role="presentation" class:is-focus={hoveredCost === p.poste} style="flex-grow: {p.parMois}; background: {p.fill};" title={costTitle(p)} onpointerenter={() => (hoveredCost = p.poste)} onpointerleave={() => (hoveredCost = null)}></i>
+										{/each}
+									</div>
+									<ul class="cost-key" aria-hidden="true">
+										<li title="Coût réel moyen depuis l’achat — {cost.mois.toLocaleString('fr-FR')} mois{cost.countsLoss ? ', perte de valeur comprise' : ', argent sorti de ton compte'}"><span class="meta-xs">par mois</span> <span class="tabular font-medium">{formatEUR(cost.total)}</span></li>
+										{#each costParts as p (p.poste)}
+											<li class="cost-item" class:is-focus={hoveredCost === p.poste} title={costTitle(p)} onpointerenter={() => (hoveredCost = p.poste)} onpointerleave={() => (hoveredCost = null)}>
+												<i class="cost-swatch" style="background: {p.fill};"></i>
+												<span class="meta-xs">{p.short}</span>
+												<span class="tabular">{formatEUR(p.parMois)}</span>
+											</li>
+										{/each}
+									</ul>
+								</div>
+							{/if}
 						</div>
 					{/snippet}
 				</Block>
@@ -626,7 +680,7 @@
 							<div class="flex flex-wrap items-center gap-2">
 								{#if valuation}<p class="meta-xs">{valuation.auto ? 'proposition IA' : 'cote saisie'} du {formatDate(valuation.date)}{valuation.kmHypothese && kmToday === null ? ` pour ${formatKm(valuation.kmHypothese)} (supposés)` : ''}{valuation.auto ? ` · ${valuation.decision === 'validee' ? 'validée' : valuation.decision === 'ignoree' ? 'écartée' : 'à valider'}` : ''}</p>{/if}
 								<button type="button" class="btn btn-secondary btn-sm" onclick={() => (editingValuation = true)} aria-haspopup="dialog">Modifier</button>
-								<button type="button" class="btn btn-secondary btn-sm" disabled={valuationRunning} onclick={requestEstimate} title="L'Analyse IA cherche des annonces comparables (modèle, version, année, km ; ni plaque ni données bancaires). Le résultat reste une proposition à valider.">
+								<button type="button" class="btn btn-secondary btn-sm" disabled={valuationRunning} onclick={requestEstimate} title="L'IA cherche des annonces comparables — Envoie modèle, version, année et km, ni plaque ni banque ; résultat à valider">
 									{valuationRunning ? 'Recherche des annonces…' : 'Demander une estimation'}
 								</button>
 							</div>
@@ -646,9 +700,9 @@
 								{/each}
 							</ul>
 							<div class="mt-4 hidden px-1 @min-[26rem]:block">
-								<div class="relative h-2 rounded-full" style="background: linear-gradient(90deg, var(--surface-2), color-mix(in srgb, {CAR_COLOR} 45%, transparent), var(--surface-2));">
+								<div class="relative h-2 rounded-full" style="background: linear-gradient(90deg, var(--surface-2), color-mix(in srgb, {carColor} 45%, transparent), var(--surface-2));">
 									{#each priceRange as f (f.label)}
-										<span class="repere" class:retenue={f.retenue} style="left: {f.pos}%;"></span>
+										<span class="repere" class:retenue={f.retenue} style="left: {f.pos}%;{f.retenue ? ` background: ${carColor};` : ''}"></span>
 									{/each}
 								</div>
 								<div class="relative mt-2 h-10 text-[12px]">
@@ -676,9 +730,9 @@
 									<line x1={scatter.tendance.x1} y1={scatter.tendance.y1} x2={scatter.tendance.x2} y2={scatter.tendance.y2} stroke="var(--text-2)" stroke-width="1.5" stroke-dasharray="4 4" />
 								{/if}
 								{#if kmReference}
-									<line x1={scatter.x(kmReference)} x2={scatter.x(kmReference)} y1={GM.t} y2={gh - GM.b} stroke={CAR_COLOR} stroke-width="2" />
+									<line x1={scatter.x(kmReference)} x2={scatter.x(kmReference)} y1={GM.t} y2={gh - GM.b} stroke={carColor} stroke-width="2" />
 									<text x={scatter.x(kmReference) + 6} y={GM.t + 10} font-size="11" fill="var(--text)">ta voiture{kmToday === null ? ' (km supposés)' : ''}</text>
-									{#if valuation?.particulier}<circle cx={scatter.x(kmReference)} cy={scatter.y(valuation.particulier)} r="6" fill={CAR_COLOR} stroke="var(--surface)" stroke-width="2" />{/if}
+									{#if valuation?.particulier}<circle cx={scatter.x(kmReference)} cy={scatter.y(valuation.particulier)} r="6" fill={carColor} stroke="var(--surface)" stroke-width="2" />{/if}
 								{/if}
 								{#each scatter.pts as p, i (i)}
 									<circle cx={p.cx} cy={p.cy} r="11" fill="transparent" role="presentation" onpointerenter={() => (hoveredAd = i)} />
@@ -741,8 +795,8 @@
 									</thead>
 									<tbody class="divide-y divide-[var(--border-subtle)]">
 										{#each cost.lignes as l (l.poste)}
-											<tr>
-												<td class="py-1">{l.label}{#if l.poste === 'amortissement' && cost.amortissementParDefaut}<span class="meta-xs">{' · estimation théorique'}</span>{:else if l.poste === 'amortissement' && retained && !retained.confirmee}<span class="meta-xs">{' · valeur à confirmer'}</span>{/if}</td>
+											<tr class="cost-row" class:is-focus={hoveredCost === l.poste} onpointerenter={() => (hoveredCost = l.poste)} onpointerleave={() => (hoveredCost = null)}>
+												<td class="py-1">{#if costFill.has(l.poste)}<i class="cost-swatch mr-1.5" style="background: {costFill.get(l.poste)};" aria-hidden="true"></i>{/if}{l.label}{#if l.poste === 'amortissement' && cost.amortissementParDefaut}<span class="meta-xs">{' · estimation théorique'}</span>{:else if l.poste === 'amortissement' && retained && !retained.confirmee}<span class="meta-xs">{' · valeur à confirmer'}</span>{/if}</td>
 												<td class="tabular py-1 text-right font-medium">{formatEUR(l.parMois)}</td>
 												<td class="tabular text-secondary hidden py-1 text-right @min-[20rem]:table-cell">{formatEUR(l.total)}</td>
 											</tr>
@@ -807,7 +861,7 @@
 								<span class="meta-xs">
 									relevé du {formatDate(estimate.depuis.date)} +{' '}{estimate.composantes.map((c) => `${formatKm(c.km)} (${CLUE_LABELS[c.source]}${c.euros !== undefined ? `, ${formatEUR(c.euros)}` : ''})`).join(' · ')}
 								</span>
-								<button type="button" class="btn btn-secondary btn-sm ml-auto" onclick={refineWithAi} title="L'Analyse IA lit les lieux de tes achats et tes vacances pour repérer les trajets">Affiner avec l'IA</button>
+								<button type="button" class="btn btn-secondary btn-sm ml-auto" onclick={refineWithAi} title="Repère les trajets — D'après les lieux de tes achats et tes vacances">Affiner avec l'IA</button>
 							</div>
 						{/if}
 						{#if chart}
@@ -816,20 +870,20 @@
 								<!-- svelte-ignore a11y_no_static_element_interactions -->
 								<svg viewBox="0 0 {cw} {ch}" class="block h-full w-full" role="img" aria-label="Kilométrage dans le temps" onpointermove={onHover} onpointerleave={() => (hover = null)}>
 									{#each chart.ticksY as k (k)}
-										<line x1={M.l} x2={W - M.r} y1={chart.y(k)} y2={chart.y(k)} stroke="var(--border-subtle)" />
+										<line x1={M.l} x2={cw - M.r} y1={chart.y(k)} y2={chart.y(k)} stroke="var(--border-subtle)" />
 										<text x={M.l - 8} y={chart.y(k) + 4} text-anchor="end" font-size="11" fill="var(--text-2)">{k.toLocaleString('fr-FR')}</text>
 									{/each}
 									{#each chart.ticksX as t (t.label)}
 										<line x1={t.x} x2={t.x} y1={M.t} y2={ch - M.b} stroke="var(--border-subtle)" stroke-dasharray="2 3" />
 										<text x={t.x} y={ch - 8} text-anchor="middle" font-size="11" fill="var(--text-2)">{t.label}</text>
 									{/each}
-									<path d={chart.ligne} fill="none" stroke={CAR_COLOR} stroke-width="2" stroke-linejoin="round" />
+									<path d={chart.ligne} fill="none" stroke={carColor} stroke-width="2" stroke-linejoin="round" />
 									{#if chart.projection}
-										<line x1={chart.projection.x1} y1={chart.projection.y1} x2={chart.projection.x2} y2={chart.projection.y2} stroke={CAR_COLOR} stroke-width="2" stroke-dasharray="4 4" />
-										<circle cx={chart.projection.x2} cy={chart.projection.y2} r="4" fill="var(--surface)" stroke={CAR_COLOR} stroke-width="2" />
+										<line x1={chart.projection.x1} y1={chart.projection.y1} x2={chart.projection.x2} y2={chart.projection.y2} stroke={carColor} stroke-width="2" stroke-dasharray="4 4" />
+										<circle cx={chart.projection.x2} cy={chart.projection.y2} r="4" fill="var(--surface)" stroke={carColor} stroke-width="2" />
 									{/if}
-									{#each chart.pts as p (p.date + p.km)}
-										<circle cx={p.cx} cy={p.cy} r="4.5" fill={CAR_COLOR} stroke="var(--surface)" stroke-width="2" />
+									{#each chart.pts as p, i (`${i}-${p.date}-${p.km}`)}
+										<circle cx={p.cx} cy={p.cy} r="4.5" fill={carColor} stroke="var(--surface)" stroke-width="2" />
 									{/each}
 									{#if hover}
 										<line x1={hover.x} x2={hover.x} y1={M.t} y2={ch - M.b} stroke="var(--text-2)" stroke-width="1" />
@@ -844,7 +898,7 @@
 										<li class="flex items-center gap-3">
 											<span class="tabular w-10 shrink-0">{a.annee}</span>
 											<span class="h-2 min-w-6 flex-1 overflow-hidden rounded-full" style="background-color: var(--surface-2);">
-												<span class="block h-full rounded-full" style="width: {(a.km / maxPerYear) * 100}%; background-color: {CAR_COLOR}; opacity: {a.estime ? 0.55 : 1};"></span>
+												<span class="block h-full rounded-full" style="width: {(a.km / maxPerYear) * 100}%; background-color: {carColor}; opacity: {a.estime ? 0.55 : 1};"></span>
 											</span>
 											<span class="tabular shrink-0 text-right @min-[22rem]:w-24">{formatKm(a.km)}</span>
 											<span class="meta-xs hidden w-32 shrink-0 @min-[30rem]:inline">{a.partiel ? (a.annee === Number(today.slice(0, 4)) ? 'en cours' : "depuis l'achat") : ''}{a.estime ? ' · estimé' : ''}</span>
@@ -915,25 +969,28 @@
 					{/snippet}
 				</Block>
 			{:else if id === 'liens'}
-				<Block page="voiture" {id} defaults={BLOCKS} title="Vérifier la cote" size="M" sizes={['S', 'M', 'L']} elements={LINKS_ELEMENTS}>
-					{#snippet children(show)}
-						<h2 class="label-xs">Vérifier la cote</h2>
-						<ul class="mt-2 divide-y divide-[var(--border-subtle)] text-[13px]">
-							{#each links as l (l.id)}
-								<li>
-									<a href={l.url} target="_blank" rel="noopener noreferrer" class="lien-cote flex items-center gap-3 py-1.5">
-										<span class="min-w-0 flex-1">
-											<span class="font-medium">{l.label}</span>
-											{#if show('details')}<span class="meta-xs block truncate">{l.detail}</span>{/if}
-										</span>
-										<span class="text-secondary" aria-hidden="true">↗</span>
-									</a>
-								</li>
-							{/each}
-						</ul>
-						{#if show('note')}
-							<p class="meta-xs mt-2">Recherches préremplies : modèle, année {year}{kmReference ? `, kilométrage proche de ${formatKm(kmReference)}` : ''}{v.vehicle?.version ? ', version (boîte, puissance)' : ''}. Ta plaque n'est envoyée à aucun site : saisis-la toi-même sur la cote L'argus si tu veux.</p>
-						{/if}
+				<Block page="voiture" {id} defaults={BLOCKS} title="Vérifier la cote" size="M" sizes={['S', 'M', 'L']} elements={LINKS_ELEMENTS} bare>
+					{#snippet children(show, _size, box)}
+						<!-- Reference links: a quiet well (no card), compact rows in columns -->
+						<section class="well @container" style:min-height={box ? `${box.h}px` : null} aria-label="Vérifier la cote">
+							<div class="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+								<h2 class="label-xs">Vérifier la cote</h2>
+								{#if show('note')}
+									<p class="meta-xs min-w-0" title="Ta plaque n’est envoyée à aucun site — Saisis-la toi-même sur la cote L’argus si tu veux">recherches préremplies : modèle, année {year}{kmReference ? `, ${formatKm(kmReference)} environ` : ''}{v.vehicle?.version ? ', version' : ''} · sans ta plaque</p>
+								{/if}
+							</div>
+							<ul class="well-links">
+								{#each links as l (l.id)}
+									<li class="min-w-0">
+										<a href={l.url} target="_blank" rel="noopener noreferrer" class="well-link" title="{l.label} — {l.detail}">
+											<span class="well-name">{l.label}</span>
+											{#if show('details')}<span class="meta-xs min-w-0 flex-1 truncate">{l.detail}</span>{/if}
+											<span class="well-arrow" aria-hidden="true">↗</span>
+										</a>
+									</li>
+								{/each}
+							</ul>
+						</section>
 					{/snippet}
 				</Block>
 			{/if}
@@ -1074,7 +1131,108 @@
 		outline: 2px dashed var(--accent);
 		outline-offset: -4px;
 	}
-	.lien-cote:hover .font-medium {
+	/* Identity tile in a column: the visual and the figures take the free height, the cost bar stays under them */
+	.identite-col {
+		display: flex;
+		flex-direction: column;
+	}
+	.identite {
+		flex: 1 1 auto;
+	}
+	.cost-strip {
+		padding: 10px 16px 11px;
+		border-top: 1px solid var(--border-subtle);
+	}
+	.cost-bar {
+		display: flex;
+		gap: 2px;
+		height: 12px;
+		border-radius: 4px;
+		overflow: hidden;
+	}
+	.cost-seg {
+		display: block;
+		flex-basis: 0;
+		min-width: 3px;
+		border-radius: 2px;
+		transition: opacity var(--motion-fast) ease;
+	}
+	.cost-key {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 2px 18px;
+		margin-top: 6px;
+		font-size: 12px;
+	}
+	.cost-key li {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		white-space: nowrap;
+		transition: opacity var(--motion-fast) ease;
+	}
+	.cost-swatch {
+		display: inline-block;
+		flex: none;
+		width: 10px;
+		height: 10px;
+		border-radius: 2px;
+	}
+	.cost-seg.is-focus {
+		box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--text) 75%, transparent);
+	}
+	.has-focus .cost-seg:not(.is-focus),
+	.has-focus .cost-item:not(.is-focus) {
+		opacity: 0.4;
+	}
+	.cost-row {
+		transition: background-color var(--motion-fast) ease;
+	}
+	.cost-row.is-focus {
+		background: var(--surface-2);
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.cost-seg,
+		.cost-key li,
+		.cost-row {
+			transition: none;
+		}
+	}
+	/* Reference links: a recess in the page rather than a card */
+	.well {
+		padding: 10px 14px 11px;
+		border-radius: 8px;
+		background: var(--surface-2);
+	}
+	.well-links {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(min(17rem, 100%), 1fr));
+		gap: 0 20px;
+		margin-top: 4px;
+	}
+	.well-link {
+		display: flex;
+		align-items: baseline;
+		gap: 8px;
+		min-width: 0;
+		padding: 3px 0;
+		font-size: 12.5px;
+	}
+	.well-name {
+		flex: none;
+		font-weight: 500;
+	}
+	.well-arrow {
+		flex: none;
+		margin-left: auto;
+		color: var(--text-2);
+	}
+	.well-link:hover .well-name,
+	.well-link:focus-visible .well-name {
 		text-decoration: underline;
+	}
+	.well-link:hover .well-arrow {
+		color: var(--text);
 	}
 </style>

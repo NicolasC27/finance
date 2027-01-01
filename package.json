@@ -17,7 +17,9 @@
 		"ia": "tsx scripts/ia-relay.ts",
 		"ia:install": "bash scripts/ia-service.sh install",
 		"ia:uninstall": "bash scripts/ia-service.sh uninstall",
-		"ia:status": "bash scripts/ia-service.sh status"
+		"ia:status": "bash scripts/ia-service.sh status",
+		"mot-de-passe": "tsx scripts/mot-de-passe.ts",
+		"serveur": "bash scripts/serveur.sh"
 	},
 	"devDependencies": {
 		"@sveltejs/vite-plugin-svelte": "^7.2.0",

@@ -8,6 +8,7 @@
  */
 
 import type { Asset, ValueSource } from './assets';
+import { storeDocument } from './vault';
 import { validateAsset } from './assets';
 import { addAsset, attachTx, assetsState, updateAsset } from './assets.svelte';
 import { txKey } from './categories';
@@ -15,8 +16,9 @@ import { getTransactions } from './store.svelte';
 import { valuationFromSearch, plateDate, purchasePayments, patchConfirmValue, patchIgnoreProposal, patchRetainValue, patchAcceptProposal } from './vehicle';
 import { applyVehicleDocument, readVehicleDocument, vehicleOfDocument } from './pdfVehicle';
 import { vehicleSheet } from './car.svelte';
+import { todayIso } from './rangeCalendar';
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => todayIso();
 
 export const autoState = $state({
 	/** Vehicles whose valuation is being searched. */
@@ -147,14 +149,7 @@ function vaultPath(b: Asset, fileName: string): string {
 	return `vehicules/${folder}/${name}`;
 }
 
-async function storeInVault(b: Asset, f: File): Promise<boolean> {
-	try {
-		const res = await fetch(`/__data/documents?nom=${encodeURIComponent(vaultPath(b, f.name))}`, { method: 'POST', headers: { 'x-budget-data': '1', 'content-type': 'application/pdf' }, body: f });
-		return res.ok;
-	} catch {
-		return false;
-	}
-}
+const storeInVault = (b: Asset, f: File): Promise<boolean> => storeDocument(vaultPath(b, f.name), f);
 
 /**
  * PDF documents of a vehicle: read, applied to the right car (same plate, else same model) or to a

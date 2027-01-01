@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { uiState } from '$lib/ui.svelte';
 	import SidePanel from './SidePanel.svelte';
+	import BankConnect from './BankConnect.svelte';
 	import { navigate, route } from '$lib/router.svelte';
 	import { formatDate, formatMonth } from '$lib/format';
 	import { importsState, SOURCE_LABELS, type ImportEntry, type ImportSource } from '$lib/importsLog.svelte';
@@ -25,7 +26,7 @@
 
 	const FORMATS: { famille: string; detail: string }[] = [
 		{ famille: 'Banque', detail: 'CSV/XLSX Crédit Mutuel, relevés OFX/QFX, QIF, CAMT.053/052 de toute banque' },
-		{ famille: 'Épargne et crypto', detail: 'CSV et PDF Natixis, ledger Kraken (CSV), relevés Krak (PDF)' },
+		{ famille: 'Épargne et crypto', detail: 'CSV et PDF Natixis, ledger Kraken (CSV), relevés Krak (PDF ou CSV)' },
 		{ famille: 'Documents', detail: "avis d'impôt, PDF InfoPortage (paie, compte d'activité, note de frais), bon de commande ou facture du véhicule" },
 		{ famille: 'Achats', detail: 'export de commandes Amazon (CSV)' }
 	];
@@ -163,7 +164,7 @@
 			<ul class="divide-y divide-[var(--border-subtle)]">
 				{#each importPanelState.lignes as l, i (`${l.nom}-${i}`)}
 					<li class="flex items-start gap-2 py-1.5">
-						<span class="mt-1 inline-block h-1.5 w-1.5 shrink-0 rounded-full" style="background-color: {l.ok ? 'var(--accent)' : 'var(--amber)'};" aria-hidden="true"></span>
+						<span class="mt-1 inline-block h-1.5 w-1.5 shrink-0 rounded-full" style="background-color: {l.ok ? 'var(--gain)' : 'var(--amber)'};" aria-hidden="true"></span>
 						<div class="min-w-0 flex-1">
 							<p class="truncate" title={l.nom}>{l.nom}</p>
 							<p class="meta-xs">
@@ -180,6 +181,8 @@
 			</ul>
 		</section>
 	{/if}
+
+	<BankConnect />
 
 	<!-- Recognised formats -->
 	<section class="mt-3 border-t pt-3" style="border-color: var(--border-subtle);" aria-labelledby="imports-formats">

@@ -23,6 +23,21 @@
 			document.documentElement.classList.toggle('light', t === 'porcelaine' || t === 'papier' || t === 'sable' || t === 'aube');
 			var bg = { porcelaine: '#edeff3', 'porcelaine-nuit': '#0f131b', encre: '#1c1c1c', papier: '#f7f5f0', ardoise: '#1a1d20', foret: '#171c18', sable: '#f2ede4', aube: '#f5efe3' };
 			document.querySelector('meta[name="theme-color"]').setAttribute('content', bg[t]);
+			/* Designs (#226, #229, #230): Instrument and Magazine have their own palettes; Carte keeps the
+			   theme's palette and only marks <html> */
+			var d = 'editorial';
+			try {
+				var rawD = localStorage.getItem('budget:design');
+				if (['editorial', 'instrument', 'instrument-craie', 'magazine', 'map'].indexOf(rawD) >= 0) d = rawD;
+			} catch (e) {
+				/* localStorage unavailable: the default design stays */
+			}
+			if (d !== 'editorial') document.documentElement.dataset.design = d;
+			if (d.indexOf('instrument') === 0 || d === 'magazine') {
+				var designBg = { instrument: '#121417', 'instrument-craie': '#f4f4f2', magazine: '#fbf8f3' };
+				document.documentElement.classList.toggle('light', d !== 'instrument');
+				document.querySelector('meta[name="theme-color"]').setAttribute('content', designBg[d]);
+			}
 		</script>
 		<style>
 			/* Background set before the bundled CSS, one rule per theme */
@@ -49,6 +64,15 @@
 			}
 			html[data-theme='aube'] {
 				background-color: #f5efe3;
+			}
+			html[data-design='instrument'] {
+				background-color: #121417;
+			}
+			html[data-design='instrument-craie'] {
+				background-color: #f4f4f2;
+			}
+			html[data-design='magazine'] {
+				background-color: #fbf8f3;
 			}
 		</style>
 	</head>

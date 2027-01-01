@@ -1,9 +1,13 @@
+import { undoable } from './undo.svelte';
 import type { Transaction } from './types';
 import { txKey } from './categories';
-import { getTransactions } from './store.svelte';
+import { getTransactions, onQuickEntryReplaced } from './store.svelte';
 import { accountState } from './accounts.svelte';
 import { getPortageEntries } from './portage.svelte';
 import { getCashEntries, isWalletWithdrawal, walletWithdrawalKeys } from './wallet.svelte';
+import { getShareLines, shareExclusion } from './refunds.svelte';
+import { isPaypalMirror } from './paypal.svelte';
+import { expandForBudget } from './splits.svelte';
 import {
 	detectTransferPairs,
 	holderNamesFromLabels,
@@ -60,6 +64,8 @@ export const transferState = $state({
 	reviewOpen: false
 });
 
+undoable(TRANSFERS_KEY, () => Object.assign(transferState, loadTransfers()));
+
 function persist(): void {
 	if (!canStore) return;
 	try {
@@ -74,9 +80,22 @@ function persist(): void {
 const excludedSet = $derived(new Set(transferState.excluded));
 const dismissedSet = $derived(new Set(transferState.dismissed));
 
-/** Is the key out of the budget totals: hidden by the user (isHidden), or a withdrawal that went into the cash wallet? */
+/** Is the key out of the budget totals: hidden by the user (isHidden), a withdrawal that went into the cash wallet, or left out by a spend for someone (isShareExcluded)? */
 export function isExcluded(key: string): boolean {
+	return excludedSet.has(key) || isWalletWithdrawal(key) || shareExclusion(key) !== undefined;
+}
+
+/**
+ * Out of the budget by the user or as a withdrawal into the cash wallet, spends for someone left
+ * aside: what the categorisation may read (the vacation rule), since the ardoise itself categorises.
+ */
+export function isExcludedBeforeShares(key: string): boolean {
 	return excludedSet.has(key) || isWalletWithdrawal(key);
+}
+
+/** Left out of the budget by a derived rule (withdrawal into the cash wallet, spend for someone): never hidden nor brought back by hand. */
+export function isRuleExcluded(key: string): boolean {
+	return isWalletWithdrawal(key) || shareExclusion(key) !== undefined;
 }
 
 /** Is the key hidden from the budget by the user (persisted list)? A withdrawal into the cash wallet is not, though out of the budget. */
@@ -143,6 +162,15 @@ export function excludeKeys(keys: string[]): void {
 	persist();
 }
 
+/** An operation hidden from the budget stays hidden when its key changes (quick entry replaced at import, or back on undo). */
+function moveExcluded(from: string, to: string): boolean {
+	if (from === to || !excludedSet.has(from) || excludedSet.has(to)) return false;
+	transferState.excluded = transferState.excluded.map((k) => (k === from ? to : k));
+	persist();
+	return true;
+}
+onQuickEntryReplaced(moveExcluded);
+
 /** 'Garder' / 'Réintégrer au budget': remembered decision (never offered again); a withdrawal into the cash wallet stays out of the budget and out of the lists. */
 export function includeKeys(input: string[]): void {
 	const keys = input.filter((k) => !isWalletWithdrawal(k));
@@ -196,19 +224,23 @@ export function closeReview(): void {
 }
 
 /**
- * Transactions of the BUDGET scope: all except the excluded internal transfers and the withdrawals
- * that went into the cash wallet, plus the computed portage entries (meal vouchers, culture
- * vouchers, advanced expenses) and the cash wallet entries (cash spends, write-offs). Single source
+ * Transactions of the BUDGET scope: all except the excluded internal transfers, the withdrawals
+ * that went into the cash wallet and what a spend for someone leaves out, plus the computed portage
+ * entries (meal vouchers, culture vouchers, advanced expenses), the cash wallet entries (cash
+ * spends, write-offs) and the ardoise lines (friend's part, resale discount); a split operation counts
+ * as its parts (#328) and the PayPal copy of a purchase paid by the bank is left out (#329). Single source
  * of the aggregations (budget, donut, forecast, report, insights); account balances (Patrimoine) use
  * getTransactions(), without those entries.
  */
 const budgetTransactions = $derived([
-	...getTransactions().filter((tx) => {
-		const key = txKey(tx);
-		return !excludedSet.has(key) && !isWalletWithdrawal(key);
-	}),
-	...getPortageEntries(),
-	...getCashEntries()
+	...getTransactions()
+		.filter((tx) => {
+			const key = txKey(tx);
+			return !excludedSet.has(key) && !isWalletWithdrawal(key) && shareExclusion(key) === undefined && !isPaypalMirror(key);
+		})
+		.flatMap(expandForBudget),
+	...[...getPortageEntries(), ...getCashEntries()].filter((tx) => shareExclusion(txKey(tx)) === undefined),
+	...getShareLines()
 ]);
 
 export function getBudgetTransactions(): Transaction[] {
@@ -216,7 +248,7 @@ export function getBudgetTransactions(): Transaction[] {
 }
 
 /** Operations of the Transactions list: the bank's, plus the portage and cash wallet entries (budget only). */
-const listedTransactions = $derived([...getTransactions(), ...getPortageEntries(), ...getCashEntries()]);
+const listedTransactions = $derived([...getTransactions(), ...getPortageEntries(), ...getCashEntries(), ...getShareLines()]);
 
 export function getListedTransactions(): Transaction[] {
 	return listedTransactions;

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { CategoryId } from '../src/lib/types';
 import { parseActions, validateAction, describeAction, actionKeys, applyAction, type ActionEffects } from '../src/lib/aiActions';
 import type { AssetInput } from '../src/lib/assets';
-import { mdToHtml } from '../src/lib/aiMarkdown';
+import { leadEnd, mdToHtml } from '../src/lib/aiMarkdown';
 import { HEIC_MESSAGE, receiptQuestion, receiptRefusal } from '../src/lib/aiReceipt';
 
 const ctx = {
@@ -86,7 +86,8 @@ test('markdown: everything is escaped, only our own tags come out', () => {
 	assert.ok(html.includes('&lt;script&gt;'));
 	assert.ok(html.includes('<strong>gras</strong>'));
 	assert.ok(!mdToHtml('[x](javascript:alert(1))').includes('href'));
-	assert.ok(mdToHtml('[doc](https://exemple.fr/a?b=1&c=2)').includes('href="https://exemple.fr/a?b=1&amp;c=2"'));
+	assert.ok(mdToHtml('[doc](https://exemple.fr/a?b=1&c=2)').includes('href="https://exemple.fr/"'));
+	assert.ok(mdToHtml('[doc](https://www.service-public.fr/a?b=1&c=2)').includes('href="https://www.service-public.fr/a?b=1&amp;c=2"'));
 });
 
 test('markdown: headings, lists, tables with numeric columns', () => {
@@ -95,6 +96,17 @@ test('markdown: headings, lists, tables with numeric columns', () => {
 	assert.ok(html.includes('<ul><li>un</li><li>deux</li></ul>'));
 	assert.ok(html.includes('<td class="num">1 095 €</td>'));
 	assert.ok(html.includes('<ol><li>a</li><li>b</li></ol>'));
+});
+
+test('markdown: the first sentence of an answer is marked as its lead, never across a tag', () => {
+	assert.equal(mdToHtml('≈ **390 € par mois** depuis l’achat, soit 0,3 €/km. Le carburant pèse le plus.\n\nSuite.', { lead: true }), '<p><span class="lead">≈ <strong>390 € par mois</strong> depuis l’achat, soit 0,3 €/km.</span> Le carburant pèse le plus.</p><p>Suite.</p>');
+	assert.equal(mdToHtml('**Tout va bien. Vraiment** bien. Suite.', { lead: true }), '<p><span class="lead"><strong>Tout va bien. Vraiment</strong> bien.</span> Suite.</p>');
+	assert.equal(mdToHtml('Une seule phrase sans point final', { lead: true }), '<p><span class="lead">Une seule phrase sans point final</span></p>');
+	assert.ok(!mdToHtml('## Bilan\n\nUne phrase assez longue.', { lead: true }).includes('lead'));
+	assert.ok(!mdToHtml('Une phrase assez longue. Une autre.').includes('lead'));
+	assert.equal(leadEnd('Oui. Et la suite arrive ici.'), 28);
+	assert.equal(leadEnd(`${'mot '.repeat(60)}fin.`), -1);
+	assert.equal(leadEnd('Voir [le site. Officiel](https://exemple.fr) pour le détail. Suite.'), 60);
 });
 
 /**

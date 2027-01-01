@@ -2,6 +2,9 @@ import type { Transaction } from './types';
 import { isComputedEntry } from './data';
 import { cleanLabel } from './format';
 import { merchantLabel } from './merchant';
+import { fold } from './searchQuery';
+import { shopLabel } from './paypal';
+import { viaShopOf } from './viaShop';
 
 /**
  * Merchant searches of the Transactions list, shared by every page that opens it on a merchant
@@ -12,18 +15,21 @@ import { merchantLabel } from './merchant';
  * query built here is always found in the operation it comes from, so its list is never empty.
  */
 
-/** Text the Transactions search box looks into, in lower case: raw and cleaned label, note, tags. */
+/** Text the Transactions search box looks into, folded (lower case, no accents): raw and cleaned label, note, tags. */
 export function transactionSearchText(tx: Transaction): string {
-	return [tx.remittance_information.join(' '), cleanLabel(tx.remittance_information), tx.note ?? '', (tx.tags ?? []).join(' ')].join(' ').toLowerCase();
+	const via = viaShopOf(tx);
+	return fold([tx.remittance_information.join(' '), cleanLabel(tx.remittance_information), via ? shopLabel(via) : '', tx.note ?? '', (tx.tags ?? []).join(' ')].join(' '));
 }
 
-/** Does an operation match the text of the search box (trimmed, case ignored; empty matches all)? */
+/** Does an operation match the text of the search box (trimmed, case and accents ignored; empty matches all)? */
 export function matchesSearch(tx: Transaction, query: string): boolean {
-	return transactionSearchText(tx).includes(query.trim().toLowerCase());
+	return transactionSearchText(tx).includes(fold(query.trim()));
 }
 
 /** List label of an operation: short merchant name, cleaned label when empty; computed entries keep their written label. */
 export function listLabel(tx: Transaction): string {
+	const via = viaShopOf(tx);
+	if (via) return shopLabel(via);
 	return isComputedEntry(tx) ? cleanLabel(tx.remittance_information) : merchantLabel(tx.remittance_information) || cleanLabel(tx.remittance_information);
 }
 

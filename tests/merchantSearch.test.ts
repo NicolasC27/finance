@@ -68,11 +68,11 @@ test('the query is read in the label, never in a note the other operations lack'
 	assert.ok(matchesSearch(tx('PAIEMENT CB 0309 VILLEFICTIVE E.MARCHE CARTE 1234'), merchantSearchQuery(t)));
 });
 
-test('cash spend: its written label, accents included (the short name loses them)', () => {
+test('cash spend: its written label, accents included (the short name loses them); the search ignores accents', () => {
 	const t = tx('Liquide : marché', { source: 'cash' });
 	assert.equal(merchantSearchQuery(t), 'Liquide : marché');
 	assert.ok(matchesSearch(t, merchantSearchQuery(t)));
-	assert.equal(matchesSearch(t, 'Liquide : Marche'), false);
+	assert.ok(matchesSearch(t, 'Liquide : Marche'));
 });
 
 test('portage entry: its month dropped, every month of the entry is listed', () => {
@@ -122,6 +122,6 @@ test('every query finds its own operation (note and tags searched too)', () => {
 		const t = tx(label, { note: 'note libre', tags: ['vacances'] });
 		const q = merchantSearchQuery(t);
 		assert.ok(q !== '', label);
-		assert.ok(transactionSearchText(t).includes(q.trim().toLowerCase()), label);
+		assert.ok(matchesSearch(t, q), label);
 	}
 });

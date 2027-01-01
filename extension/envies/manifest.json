@@ -1,0 +1,15 @@
+{
+	"manifest_version": 3,
+	"name": "Mes envies",
+	"version": "1.0.1",
+	"description": "Garde un produit dans ton app de budget locale, d'un clic.",
+	"action": {
+		"default_popup": "popup.html",
+		"default_title": "Garder dans mes envies",
+		"default_icon": { "48": "icons/48.png", "128": "icons/128.png" }
+	},
+	"icons": { "48": "icons/48.png", "128": "icons/128.png" },
+	"permissions": ["activeTab", "scripting", "storage"],
+	"host_permissions": ["http://localhost/*", "http://127.0.0.1/*", "https://*.maison/*"],
+	"browser_specific_settings": { "gecko": { "id": "envies@budget.local", "strict_min_version": "128.0" } }
+}

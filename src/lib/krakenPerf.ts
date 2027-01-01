@@ -90,10 +90,69 @@ function isCardSpend(e: KrakenLedgerEntry): boolean {
 	return e.type === 'krakcard' && e.subtype === 'spend' && isFiat(e.asset) && e.amount < 0;
 }
 
-/** Crypto sent out of the tracked portfolio (withdrawal, « hybrid earn » withdrawal). */
+/** Crypto moved to or from another Kraken account (Krak card…): like a withdrawal or a deposit. */
+function isCryptoAccountTransfer(e: KrakenLedgerEntry): boolean {
+	return !isFiat(e.asset) && !TECHNICAL_ASSETS.has(e.asset) && e.type === 'transfer' && e.subtype === 'useraccounttransfer';
+}
+
+/** Crypto sent out of the tracked portfolio (withdrawal, « hybrid earn » withdrawal, transfer to another Kraken account). */
 function isCryptoOut(e: KrakenLedgerEntry): boolean {
 	if (isFiat(e.asset) || TECHNICAL_ASSETS.has(e.asset) || e.amount >= 0) return false;
-	return e.type === 'withdrawal' || e.type === 'hybridearnwithdrawal';
+	return e.type === 'withdrawal' || e.type === 'hybridearnwithdrawal' || isCryptoAccountTransfer(e);
+}
+
+/** Crypto received from outside the tracked portfolio (deposit, transfer from another Kraken account). */
+function isCryptoIn(e: KrakenLedgerEntry): boolean {
+	return !isFiat(e.asset) && !TECHNICAL_ASSETS.has(e.asset) && e.amount > 0 && (e.type === 'deposit' || isCryptoAccountTransfer(e));
+}
+
+export interface PortfolioFlow {
+	date: string;
+	eur: number;
+}
+
+/**
+ * Money in (positive) and out (negative) of the tracked portfolio, in euros on the day: the same
+ * rows as the performance, dated. A crypto movement without a known price is left out.
+ */
+export function portfolioFlows(entries: readonly KrakenLedgerEntry[], priceAt: (asset: string, date: string) => number | undefined): PortfolioFlow[] {
+	const flows: PortfolioFlow[] = [];
+	for (const e of entries) {
+		let eur: number | undefined;
+		if (isFiatIn(e)) eur = toEur(e.amount, e.asset, e.date) ?? 0;
+		else if (isFiat(e.asset) && e.type === 'withdrawal') eur = toEur(e.amount, e.asset, e.date) ?? 0;
+		else if (isFiatTransferOut(e) || isCardSpend(e)) eur = -Math.abs(toEur(e.amount, e.asset, e.date) ?? 0);
+		else if (isCryptoIn(e) || isCryptoOut(e)) {
+			const price = priceAt(e.asset, e.date);
+			if (price !== undefined) eur = (isCryptoIn(e) ? 1 : -1) * Math.abs(e.amount) * price;
+		}
+		if (eur) flows.push({ date: e.date, eur: r2(eur) });
+	}
+	return flows.sort((a, b) => a.date.localeCompare(b.date));
+}
+
+export interface CardFunding {
+	date: string;
+	eur: number;
+	/** Set when crypto was sold to pay: the coins themselves; absent for euros sent to the card account. */
+	asset?: string;
+	qty?: number;
+}
+
+/** What left the portfolio for the card: euros sent to its account and crypto converted to pay. */
+export function cardFundings(entries: readonly KrakenLedgerEntry[]): CardFunding[] {
+	const out: CardFunding[] = [];
+	const conversions = new Map<string, KrakenLedgerEntry[]>();
+	for (const e of entries) {
+		if (isFiatTransferOut(e)) out.push({ date: e.date, eur: r2(Math.abs(toEur(e.amount, e.asset, e.date) ?? 0)) });
+		if (e.subtype === 'kardconversion') conversions.set(e.refid, [...(conversions.get(e.refid) ?? []), e]);
+	}
+	for (const group of conversions.values()) {
+		const fiat = group.filter((e) => isFiat(e.asset) && e.amount > 0).reduce((sum, e) => sum + (toEur(e.amount, e.asset, e.date) ?? 0), 0);
+		const coin = group.find((e) => !isFiat(e.asset) && e.amount < 0);
+		if (coin && fiat > 0) out.push({ date: coin.date, eur: r2(fiat), asset: coin.asset, qty: Math.abs(coin.amount) });
+	}
+	return out.sort((a, b) => a.date.localeCompare(b.date));
 }
 
 /**
@@ -179,7 +238,7 @@ export function applyPerfEntries(prev: KrakenPerfState, entries: KrakenLedgerEnt
 				applied.add(e.refid);
 				applyExchange(groups.get(e.refid) ?? [e]);
 			}
-		} else if (!isFiat(e.asset) && !TECHNICAL_ASSETS.has(e.asset) && e.type === 'deposit' && e.amount > 0) {
+		} else if (isCryptoIn(e)) {
 			st.cryptoFlows.push({ asset: e.asset, qty: e.amount, date: e.date });
 		} else if (isCryptoOut(e)) {
 			const out = Math.abs(e.amount) + Math.abs(e.fee);

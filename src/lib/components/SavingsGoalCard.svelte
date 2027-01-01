@@ -5,25 +5,23 @@
 	import { getMerchantCategoryMap } from '$lib/store.svelte';
 	import { monthTotals } from '$lib/totals';
 	import { formatEUR, formatMonth } from '$lib/format';
+	import { periodPhrase } from '$lib/period';
 	import BudgetRing from './BudgetRing.svelte';
 
 	/**
 	 * Monthly savings target (`budget:savings-target`): savings of the displayed month (income −
-	 * spending, same convention as the Analyse page), remaining amount, days left and projected pace
-	 * at the end of the month.
+	 * spending, same convention as the Analyse page) and the remaining amount. No end-of-month pace:
+	 * extrapolating the spending of a few days is below the 80 % reliability bar.
 	 */
 	let {
 		transactions,
 		monthKey,
-		showRing = true,
-		showPace = true
+		showRing = true
 	}: {
 		transactions: Transaction[];
 		monthKey: string;
 		/** Progress ring towards the goal (block element). */
 		showRing?: boolean;
-		/** « Au rythme actuel » end-of-month line (block element). */
-		showPace?: boolean;
 	} = $props();
 
 	const KEY = 'budget:savings-target';
@@ -54,21 +52,6 @@
 	const totals = $derived(monthTotals(transactions, monthKey, (tx) => categorize(tx, budgetState.overrides, undefined, getMerchantCategoryMap())));
 	const savings = $derived(totals.net);
 
-	const today = new Date();
-	const isCurrent = $derived(monthKey === `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`);
-	const daysInMonth = $derived(new Date(Number(monthKey.slice(0, 4)), Number(monthKey.slice(5, 7)), 0).getDate());
-	const dayOfMonth = $derived(isCurrent ? today.getDate() : daysInMonth);
-	const daysLeft = $derived(Math.max(0, daysInMonth - dayOfMonth));
-	/**
-	 * Pace (current month): income ALREADY received − spending extrapolated over the month. The old
-	 * formula also extrapolated the net, so early in the month, before the salary, a small deficit
-	 * became a huge one 'at month end'. null until some income has arrived: no invented projection.
-	 */
-	const pace = $derived.by((): number | null => {
-		if (!isCurrent) return savings;
-		if (totals.income <= 0 || dayOfMonth <= 0) return null;
-		return Math.round(totals.income - (totals.expenses / dayOfMonth) * daysInMonth);
-	});
 	const ratio = $derived(target ? Math.max(0, savings) / target : 0);
 	const remaining = $derived(target ? Math.max(0, target - savings) : 0);
 </script>
@@ -88,23 +71,13 @@
 	{/if}
 	<div class="mt-2 flex items-center gap-4">
 		{#if target && showRing}
-			<BudgetRing {ratio} color={savings < 0 ? 'var(--amber)' : 'var(--accent)'} size={56} stroke={6} over={false}>
+			<BudgetRing {ratio} color={savings < 0 ? 'var(--amber)' : 'var(--gain)'} size={56} stroke={6} over={false}>
 				{Math.round(ratio * 100)} %
 			</BudgetRing>
 		{/if}
 		<div class="min-w-0">
-			<p class="stat-amount tabular" style="color: {savings >= 0 ? 'var(--accent)' : 'var(--amber)'};">{savings >= 0 ? '+' : '−'}{formatEUR(Math.abs(savings))}</p>
-			<p class="meta-xs">mis de côté en <span class="capitalize">{formatMonth(monthKey)}</span>{#if target} · reste {formatEUR(remaining)}{/if}</p>
+			<p class="stat-amount tabular" style="color: {savings >= 0 ? 'var(--gain)' : 'var(--amber)'};">{savings >= 0 ? '+' : '−'}{formatEUR(Math.abs(savings))}</p>
+			<p class="meta-xs">mis de côté {periodPhrase(monthKey, false, (k) => formatMonth(k).toLowerCase())}{#if target} · reste {formatEUR(remaining)}{/if}</p>
 		</div>
 	</div>
-	{#if isCurrent && showPace}
-		<p class="meta-xs mt-2">
-			{daysLeft} jour{daysLeft > 1 ? 's' : ''} restant{daysLeft > 1 ? 's' : ''} ·
-			{#if pace === null}
-				projection dès l'arrivée des revenus du mois
-			{:else}
-				au rythme actuel : <span class="tabular font-medium" style="color: {target && pace >= target ? 'var(--accent)' : 'var(--text)'};">{pace >= 0 ? '+' : '−'}{formatEUR(Math.abs(pace))}</span> en fin de mois{#if target && pace < target} ({formatEUR(target - pace)} sous l'objectif){/if}
-			{/if}
-		</p>
-	{/if}
 </div>

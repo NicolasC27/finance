@@ -23,6 +23,7 @@ import { cashBalance, getCashEntries, isWalletWithdrawal, walletState, walletWit
 import { persistJson } from './storage';
 import { effectiveDate } from './vacationDate';
 import { isHeic, HEIC_MESSAGE, receiptQuestion, receiptRefusal } from './aiReceipt';
+import { todayIso } from './rangeCalendar';
 
 /**
  * AI analysis: client of the local relay (scripts/ia-relay.ts → headless Claude
@@ -239,7 +240,7 @@ export function buildSnapshot(): Record<string, unknown> {
 				assetsState.biens
 					.filter((b) => b.type === 'vehicule')
 					.map((b) => {
-						const f = vehicleSheet(b, new Date().toISOString().slice(0, 10));
+						const f = vehicleSheet(b, todayIso());
 						return {
 							id: b.id,
 							name: b.name,
@@ -588,8 +589,8 @@ export async function removeAttachment(name: string): Promise<void> {
 /** Name of an asset (AI action description). */
 export const assetName = (id: string): string | undefined => assetsState.biens.find((b) => b.id === id)?.name;
 
-/** Applies ONE confirmed action; records its undo for the session. */
-function execute(a: AiAction): () => void {
+/** Applies ONE confirmed action (AI page, « Demander à l'IA » on Transactions); returns its undo. */
+export function runAiAction(a: AiAction): () => void {
 	return applyAction(a, effects);
 }
 
@@ -597,7 +598,7 @@ export function confirmAction(msgId: string, actionId: string): void {
 	const p = aiState.messages.find((m) => m.id === msgId)?.actions?.find((x) => x.id === actionId);
 	if (!p || p.state !== 'pending') return;
 	try {
-		undoers.set(actionId, execute(p.action));
+		undoers.set(actionId, runAiAction(p.action));
 		setActionState(msgId, actionId, 'applied');
 	} catch (e) {
 		setActionState(msgId, actionId, 'failed', e instanceof Error ? e.message : String(e));

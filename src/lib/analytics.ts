@@ -55,6 +55,14 @@ export function monthRange(first: string, last: string): string[] {
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
+/** How days map to the analysed periods: calendar months by default, pay periods on demand (period.ts). */
+export interface PeriodKeys {
+	keyOf: (iso: string) => string;
+	range: (first: string, last: string) => string[];
+}
+
+export const CALENDAR_KEYS: PeriodKeys = { keyOf: monthKeyOf, range: monthRange };
+
 /**
  * Same scope as every total (totals.ts): transfers to oneself and savings go
  * out through their « Épargne & transferts » category (flowKind 'transfer');
@@ -70,14 +78,15 @@ export function monthlyAnalytics(
 	allTxs: Transaction[],
 	catOf: (tx: Transaction) => CategoryId,
 	subOf: (tx: Transaction) => string | null,
-	lastMonths?: number
+	lastMonths?: number,
+	period: PeriodKeys = CALENDAR_KEYS
 ): MonthlyAnalytics {
 	const flows = budgetTxs.filter(isBudgetFlow);
-	const keys = flows.map((tx) => monthKeyOf(tx.booking_date)).sort();
+	const keys = flows.map((tx) => period.keyOf(tx.booking_date)).sort();
 	if (keys.length === 0) {
 		return { months: [], byCategory: {}, bySub: {}, income: [], expenses: [], savings: [], savingsRate: [], invested: [] };
 	}
-	let months = monthRange(keys[0]!, keys[keys.length - 1]!);
+	let months = period.range(keys[0]!, keys[keys.length - 1]!);
 	if (lastMonths && months.length > lastMonths) months = months.slice(-lastMonths);
 	const idx = new Map(months.map((m, i) => [m, i]));
 	const zeros = () => months.map(() => 0);
@@ -89,7 +98,7 @@ export function monthlyAnalytics(
 	const invested = zeros();
 
 	for (const tx of flows) {
-		const i = idx.get(monthKeyOf(tx.booking_date));
+		const i = idx.get(period.keyOf(tx.booking_date));
 		if (i === undefined) continue;
 		const cat = catOf(tx);
 		const sp = spendAmount(tx, cat);
@@ -106,7 +115,7 @@ export function monthlyAnalytics(
 	for (const tx of allTxs) {
 		if (isPending(tx) || isWealthLine(tx) || tx.credit_debit_indicator !== 'DBIT') continue;
 		if (!KRAKEN_RE.test(tx.remittance_information.join(' '))) continue;
-		const i = idx.get(monthKeyOf(tx.booking_date));
+		const i = idx.get(period.keyOf(tx.booking_date));
 		if (i !== undefined) invested[i]! += Math.abs(signedAmount(tx));
 	}
 
@@ -152,4 +161,60 @@ export function seriesStats(values: number[]): SeriesStats {
 		if (v < values[worst]!) worst = i;
 	});
 	return { mean: r2(total / values.length), total: r2(total), best: { index: best, value: values[best]! }, worst: { index: worst, value: values[worst]! } };
+}
+
+/** Median of a list (0 when empty). */
+function median(values: readonly number[]): number {
+	if (values.length === 0) return 0;
+	const s = [...values].sort((a, b) => a - b);
+	const mid = Math.floor(s.length / 2);
+	return s.length % 2 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2;
+}
+
+export interface MonthDriver {
+	id: string;
+	value: number;
+	/** Median of the series over the reference months. */
+	median: number;
+	/** value − median: above zero, more spent than usual. */
+	delta: number;
+}
+
+/**
+ * « Pourquoi ce mois ? »: the `count` series whose value in month `index` sits furthest from their
+ * own median over the `kept` months (the complete ones, that month left out), largest gap first.
+ * A median is a fact of the data, not a split guessed from it: no answer below three reference
+ * months, and gaps under `minGap` € are left out.
+ */
+export function monthDrivers(series: Readonly<Record<string, readonly number[]>>, index: number, kept: readonly number[], count = 3, minGap = 10): MonthDriver[] {
+	const ref = kept.filter((i) => i !== index);
+	if (ref.length < 3) return [];
+	return Object.entries(series)
+		.map(([id, values]) => {
+			const med = median(ref.map((i) => values[i] ?? 0));
+			const value = values[index] ?? 0;
+			return { id, value: r2(value), median: r2(med), delta: r2(value - med) };
+		})
+		.filter((d) => Math.abs(d.delta) >= minGap)
+		.sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta) || a.id.localeCompare(b.id))
+		.slice(0, count);
+}
+
+/**
+ * Months kept for the savings figures: complete (not `partial`), with operations, and with income
+ * imported. A month that has spending but no income says nothing about savings (income missing from
+ * the import, or lived on internal transfers): it is flagged apart in `noIncome`.
+ */
+export function savingsMonths(data: Pick<MonthlyAnalytics, 'months' | 'income' | 'expenses'>, partial: readonly number[]): { kept: number[]; noIncome: number[] } {
+	const kept: number[] = [];
+	const noIncome: number[] = [];
+	data.months.forEach((_, i) => {
+		if (partial.includes(i)) return;
+		const income = data.income[i] ?? 0;
+		const expenses = data.expenses[i] ?? 0;
+		if (income === 0 && expenses === 0) return;
+		if (income <= 0) noIncome.push(i);
+		else kept.push(i);
+	});
+	return { kept, noIncome };
 }

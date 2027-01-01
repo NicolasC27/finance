@@ -17,6 +17,7 @@
 	import { simulateEarlyRepayment } from '$lib/loanCost';
 	import { getLoanCosts, installmentMonth } from '$lib/loanCosts.svelte';
 	import { setLoanSetting } from '$lib/financeSettings.svelte';
+	import { todayIso } from '$lib/rangeCalendar';
 
 	/**
 	 * Real cost of loans: payment made (current account), principal part (loan account), hence
@@ -35,7 +36,7 @@
 	const toNumber = (v: string) => Number(v.replace(/[\s  €%]/g, '').replace(',', '.'));
 	const monthLabel = (iso: string) => `${SHORT_MONTHS[Number(iso.slice(5, 7)) - 1]} ${iso.slice(0, 4)}`;
 	const pct = (n: number) => `${n.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} %`;
-	const livretRate = livretARate(new Date().toISOString().slice(0, 10)).taux;
+	const livretRate = livretARate(todayIso()).taux;
 
 	function saveField(id: string, field: 'taux' | 'echeance' | 'capital', raw: string) {
 		const v = toNumber(raw);
@@ -66,7 +67,7 @@
 			</label>
 			<label class="flex items-center gap-1">
 				taux
-				<input type="text" inputmode="decimal" class="input-surface tabular w-14 !px-1.5 !py-0.5 text-right text-xs" value={c.taux !== null ? String(c.taux).replace('.', ',') : ''} placeholder="?" aria-label="Taux annuel du crédit (%)" title={c.tauxReleve !== null ? 'Déduit des relevés : intérêts = échéance − capital remboursé, rapportés au capital dû (assurance comprise si prélevée avec l’échéance)' : 'Saisis le taux de ton contrat'} onchange={(e) => saveField(c.v.accountId, 'taux', (e.target as HTMLInputElement).value)} />
+				<input type="text" inputmode="decimal" class="input-surface tabular w-14 !px-1.5 !py-0.5 text-right text-xs" value={c.taux !== null ? String(c.taux).replace('.', ',') : ''} placeholder="?" aria-label="Taux annuel du crédit (%)" title={c.tauxReleve !== null ? 'Déduit des relevés — Intérêts rapportés au capital dû, assurance comprise si prélevée avec l’échéance' : 'Saisis le taux de ton contrat'} onchange={(e) => saveField(c.v.accountId, 'taux', (e.target as HTMLInputElement).value)} />
 				%
 			</label>
 			{#if Object.keys(c.reglage).length}

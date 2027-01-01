@@ -1,9 +1,11 @@
 <script lang="ts">
+	import { toCss } from '$lib/zoom';
 	import { onMount } from 'svelte';
 	import { smoothPath } from '$lib/data';
 	import { formatEUR, formatEURCompact, formatMonth } from '$lib/format';
 	import { morphArray } from '$lib/motion.svelte';
 	import { changePct, nearestSeries } from '$lib/chartGeometry';
+	import { playsEntrance } from '$lib/motion.svelte';
 
 	export interface LineSeries {
 		id: string;
@@ -20,16 +22,35 @@
 	 * `onPick(monthIndex)`. Average of each series as a light dashed line. Curves draw in on first
 	 * render, morph when the data changes, carry a soft gradient area (up to 3 series, otherwise only
 	 * the focused one) and the curve under the pointer (or `focusId`) is highlighted while the others
-	 * dim.
+	 * dim. A partial month (`partial`) gets a hollow point, no change and stays out of the averages.
 	 */
 	let {
 		months,
 		series,
 		height = 240,
 		showMean = true,
+		partial = [],
+		partialTitle = '',
+		meanOver = undefined,
 		onPick,
 		focusId = $bindable(null)
-	}: { months: string[]; series: LineSeries[]; height?: number; showMean?: boolean; onPick?: (monthIndex: number) => void; focusId?: string | null } = $props();
+	}: {
+		months: string[];
+		series: LineSeries[];
+		height?: number;
+		showMean?: boolean;
+		/** Indexes of the partial months. */
+		partial?: readonly number[];
+		/** Tooltip line of a partial month. */
+		partialTitle?: string;
+		/** Months the averages are taken over (the page's « Moy. » base); by default the complete months. */
+		meanOver?: readonly number[];
+		onPick?: (monthIndex: number) => void;
+		focusId?: string | null;
+	} = $props();
+	/** The lines trace themselves and the areas fade in on a first view only, not after a page change. */
+	const enter = playsEntrance();
+	const isPartial = (i: number) => partial.includes(i);
 
 	const uid = $props.id();
 	/** Every series value in one flat array, morphed as a whole (scale included). */
@@ -75,7 +96,8 @@
 		const lines = series.map((s, k) => {
 			const vals = animated[k] ?? s.values;
 			const pts = vals.map((v, i) => [xOf(i), yOf(v)] as const);
-			const mean = s.values.reduce((a, b) => a + b, 0) / s.values.length;
+			const kept = meanOver ?? s.values.map((_, i) => i).filter((i) => !isPartial(i));
+			const mean = kept.length ? kept.reduce((a, i) => a + (s.values[i] ?? 0), 0) / kept.length : 0;
 			const path = smoothPath(pts, 0.18);
 			const area = pts.length > 1 ? `${path} L${pts[pts.length - 1]![0]},${baseY} L${pts[0]![0]},${baseY} Z` : '';
 			return { s, path, area, pts, meanY: yOf(mean), mean };
@@ -103,8 +125,8 @@
 	function onMove(e: MouseEvent) {
 		if (!geom) return;
 		const rect = (e.currentTarget as SVGSVGElement).getBoundingClientRect();
-		const x = e.clientX - rect.left;
-		const y = e.clientY - rect.top;
+		const x = toCss(e.clientX - rect.left);
+		const y = toCss(e.clientY - rect.top);
 		let best = 0;
 		let bd = Infinity;
 		for (let i = 0; i < months.length; i++) {
@@ -125,7 +147,7 @@
 	const focused = $derived(pointerFocus ?? focusId);
 	const showArea = (id: string) => series.filter((s) => !s.dashed).length <= 3 || focused === id;
 	const lineOpacity = (ln: { s: LineSeries }) => (focused && focused !== ln.s.id ? 0.28 : ln.s.dashed ? 0.7 : 1);
-	const delta = (values: number[], i: number) => (i > 0 ? changePct(values[i - 1]!, values[i]!) : null);
+	const delta = (values: number[], i: number) => (i > 0 && !isPartial(i) && !isPartial(i - 1) ? changePct(values[i - 1]!, values[i]!) : null);
 
 	const tooltipLeft = $derived.by(() => {
 		if (!geom || hover === null) return 0;
@@ -177,7 +199,7 @@
 			{/each}
 			{#each geom.lines as ln (ln.s.id)}
 				{#if !ln.s.dashed && ln.area}
-					<path d={ln.area} fill="url(#{uid}-g-{ln.s.id})" class="chart-area" style="opacity: {showArea(ln.s.id) ? (focused && focused !== ln.s.id ? 0.25 : 1) : 0};" />
+					<path d={ln.area} fill="url(#{uid}-g-{ln.s.id})" class="chart-area" class:chart-enter={enter} style="opacity: {showArea(ln.s.id) ? (focused && focused !== ln.s.id ? 0.25 : 1) : 0};" />
 				{/if}
 			{/each}
 			{#each geom.lines as ln (ln.s.id)}
@@ -187,8 +209,15 @@
 				{#if ln.s.dashed}
 					<path d={ln.path} fill="none" stroke={ln.s.color} stroke-width="1.4" stroke-dasharray="2 4" stroke-linecap="round" stroke-linejoin="round" class="chart-line" style="opacity: {lineOpacity(ln)};" />
 				{:else}
-					<path d={ln.path} fill="none" stroke={ln.s.color} stroke-width={focused === ln.s.id ? 2.6 : 2} stroke-linecap="round" stroke-linejoin="round" pathLength={1} class="chart-line chart-draw" style="opacity: {lineOpacity(ln)};" />
+					<path d={ln.path} fill="none" stroke={ln.s.color} stroke-width={focused === ln.s.id ? 2.6 : 2} stroke-linecap="round" stroke-linejoin="round" pathLength={1} class="chart-line" class:chart-draw={enter} style="opacity: {lineOpacity(ln)};" />
 				{/if}
+			{/each}
+			{#each partial as p (p)}
+				{#each geom.lines as ln (ln.s.id)}
+					{#if !ln.s.dashed && ln.pts[p] && hover !== p}
+						<circle cx={ln.pts[p]![0]} cy={ln.pts[p]![1]} r="3.5" fill="var(--surface)" stroke={ln.s.color} stroke-width="1.5" style="opacity: {lineOpacity(ln)};" />
+					{/if}
+				{/each}
 			{/each}
 			{#if hover !== null}
 				<line x1={geom.xOf(hover)} x2={geom.xOf(hover)} y1={PAD.top} y2={height - PAD.bottom} stroke="var(--text-secondary)" stroke-width="1" stroke-dasharray="3 3" opacity="0.6" />
@@ -203,6 +232,7 @@
 		{#if hover !== null}
 			<div class="pointer-events-none absolute top-1 z-10 -translate-x-1/2 rounded-lg border px-3 py-2 text-xs" style="left: {tooltipLeft}px; border-color: var(--border); background-color: var(--surface);">
 				<p class="mb-1 font-medium whitespace-nowrap text-secondary capitalize">{formatMonth(months[hover]!)}</p>
+				{#if isPartial(hover) && partialTitle}<p class="meta-xs mb-1 whitespace-nowrap">{partialTitle}</p>{/if}
 				{#each geom.lines as ln (ln.s.id)}
 					{#if !ln.s.dashed}
 						{@const d = delta(ln.s.values, hover)}
@@ -214,7 +244,6 @@
 						</p>
 					{/if}
 				{/each}
-				{#if onPick}<p class="meta-xs mt-1">clic : voir les opérations</p>{/if}
 			</div>
 		{/if}
 	{:else}
@@ -233,7 +262,7 @@
 		stroke-dasharray: 1;
 		animation: trace-line 800ms var(--ease-out, ease-out) backwards;
 	}
-	.chart-area {
+	.chart-area.chart-enter {
 		animation: fade-in 600ms ease-out 250ms backwards;
 	}
 </style>

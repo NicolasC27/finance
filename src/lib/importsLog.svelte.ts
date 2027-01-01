@@ -5,7 +5,9 @@
  * the previous month).
  */
 
-export type ImportSource = 'cm' | 'krak' | 'natixis' | 'impots' | 'amazon' | 'kraken-csv' | 'releves' | 'portage' | 'vehicule' | 'france-travail';
+import { undoable } from './undo.svelte';
+
+export type ImportSource = 'cm' | 'krak' | 'natixis' | 'impots' | 'amazon' | 'kraken-csv' | 'releves' | 'portage' | 'vehicule' | 'france-travail' | 'banque';
 
 export interface ImportEntry {
 	at: string; // ISO
@@ -28,6 +30,8 @@ function load(): Partial<Record<ImportSource, ImportEntry>> {
 
 export const importsState = $state({ log: load() });
 
+undoable(KEY, () => (importsState.log = load()));
+
 export const SOURCE_LABELS: Record<ImportSource, string> = {
 	cm: 'Crédit Mutuel',
 	krak: 'Relevés Krak',
@@ -38,7 +42,8 @@ export const SOURCE_LABELS: Record<ImportSource, string> = {
 	releves: 'Relevés OFX/QIF/CAMT',
 	portage: 'InfoPortage',
 	vehicule: 'Documents véhicule',
-	'france-travail': 'Relevés France Travail'
+	'france-travail': 'Relevés France Travail',
+	banque: 'Banque connectée'
 };
 
 /** Records an import; the period is only replaced when it moves forward. Unavailable storage is ignored. */

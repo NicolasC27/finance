@@ -1,12 +1,12 @@
 import { onDestroy, tick } from 'svelte';
-import { navDirection } from './navOrder';
-import { beginPageChange, settleEntrances } from './motion.svelte';
+import { beginPageChange, reducedMotion, settleEntrances } from './motion.svelte';
+import { toCss, toScreen } from './zoom';
 
 /** Home-made router: History API + View Transitions (graceful fallback). */
 
-export type RoutePath = '/' | '/budget' | '/analyse' | '/trier' | '/transactions' | '/patrimoine' | '/crypto' | '/rapport' | '/ia' | '/portage' | '/voiture' | '/historique' | '/simulateur' | '/echeancier' | '/impot';
+export type RoutePath = '/' | '/budget' | '/analyse' | '/trier' | '/transactions' | '/patrimoine' | '/crypto' | '/rapport' | '/ia' | '/portage' | '/avantages' | '/cra' | '/envies' | '/sante' | '/voiture' | '/energie' | '/maison' | '/historique' | '/simulateur' | '/echeancier' | '/impot' | '/bilan';
 
-const KNOWN: RoutePath[] = ['/', '/budget', '/analyse', '/trier', '/transactions', '/patrimoine', '/crypto', '/rapport', '/ia', '/portage', '/voiture', '/historique', '/simulateur', '/echeancier', '/impot'];
+const KNOWN: RoutePath[] = ['/', '/budget', '/analyse', '/trier', '/transactions', '/patrimoine', '/crypto', '/rapport', '/ia', '/portage', '/avantages', '/cra', '/envies', '/sante', '/voiture', '/energie', '/maison', '/historique', '/simulateur', '/echeancier', '/impot', '/bilan'];
 
 /**
  * Normalises a pathname for static hosting:
@@ -41,8 +41,22 @@ const PRELOAD_WAIT_MS = 400;
 /** Latest navigation: an older one still waiting for its page code, or skipped by a newer transition, gives way. */
 let navToken = 0;
 
-/** View transition on screen: only it removes the <html> tags when it ends. */
-let shownTransition: ViewTransition | null = null;
+/** Fade-in of the page on screen, cancelled when another page change comes before its end. */
+let pageFade: Animation[] = [];
+
+/**
+ * The new page comes into focus where it stands (ms): the old one is gone at once, the new one goes
+ * from a light blur to sharp while it fades in, with no slide and no scale, so nothing overlaps or moves.
+ */
+const PAGE_FADE_MS = 260;
+const PAGE_FOCUS: Keyframe[] = [
+	{ opacity: 0, filter: 'blur(6px)' },
+	{ opacity: 1, filter: 'blur(0px)' }
+];
+const PAGE_EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
+
+/** What is the same on every page and stays still: the test banner, the disk banner, the balance strip. */
+const STILL_PARTS = ".test-banner, .disk-banner, [role='status'][aria-label='Solde et budget']";
 
 /**
  * History entry on screen, the scroll position each visited entry was left at and the view state of
@@ -90,7 +104,7 @@ function ensureEntry(): void {
 /** Notes how the entry on screen was left, scroll and page view state (moved last, so the oldest entries are dropped first). */
 function leaveEntry(): void {
 	scrolls.delete(entryKey);
-	scrolls.set(entryKey, window.scrollY);
+	scrolls.set(entryKey, toCss(window.scrollY));
 	writeEntries(SCROLLS_KEY, scrolls);
 	const parts: Record<string, unknown> = {};
 	for (const [id, capture] of capturers) {
@@ -128,6 +142,13 @@ export function pageSnapshot<T extends object>(id: string, capture: () => T, res
 	});
 }
 
+/** Page left last and its history entry, for returnToPrevious (forgotten on reload). */
+let previousPage: { path: RoutePath; key: string } | null = null;
+
+function rememberPage(): void {
+	previousPage = { path: route.path, key: entryKey };
+}
+
 function pushEntry(to: RoutePath): void {
 	leaveEntry();
 	entryKey = newEntryKey();
@@ -137,11 +158,13 @@ function pushEntry(to: RoutePath): void {
 let stopRestore: (() => void) | null = null;
 
 /**
- * Scrolls to `y`, again each time the page grows (content that arrives late) until it gets there,
- * the user scrolls, types or clicks, or `ms` pass.
+ * Scrolls to `cssY`, again each time the page grows (content that arrives late) until it gets there,
+ * the user scrolls, types or clicks, or `ms` pass. Positions are kept in zoomed CSS pixels, so a zoom
+ * changed meanwhile lands on the same content.
  */
-function restoreScroll(y: number, ms: number): void {
+function restoreScroll(cssY: number, ms: number): void {
 	stopRestore?.();
+	const y = Math.round(toScreen(cssY));
 	window.scrollTo(0, y);
 	if (Math.abs(window.scrollY - y) < 2) return;
 	const inputs = ['wheel', 'touchstart', 'keydown', 'pointerdown'] as const;
@@ -162,44 +185,33 @@ function restoreScroll(y: number, ms: number): void {
 }
 
 /**
- * Shows another page: its code is loaded first (PRELOAD_WAIT_MS at most, so the transition shows a
- * full page), then the swap runs inside a view transition when supported, tagging <html> with the
- * direction (data-nav-dir) so the CSS fades the old page out and raises the new one; instant swap
- * otherwise. The new page opens at `scrollTop()`, its entrances settled (the transition is its only
- * movement). The tags only live during the transition: a view-transition-name makes a stacking
- * context, which would trap the fullscreen blocks under the sidebar the rest of the time.
+ * Shows another page: its code is loaded first (PRELOAD_WAIT_MS at most, so the change shows a full
+ * page), then the page swaps at once and the new one comes into focus where it stands, on the live page (no
+ * snapshot: under the app's CSS zoom a view-transition snapshot is a picture of the page, and two
+ * pages cross-fading read as text growing or shrinking — #478). The new page opens at `scrollTop()`,
+ * its entrances settled, so the fade is its only movement; none under reduced motion.
  */
 function transition(to: RoutePath, update: () => void, scrollTop: () => number): void {
 	const token = ++navToken;
-	const run = () => {
+	const run = async () => {
 		if (token !== navToken) return;
-		const root = document.documentElement;
-		const swap = async () => {
-			if (token !== navToken) return;
-			beginPageChange();
-			update();
-			if ('navDir' in root.dataset) root.dataset.navIn = '';
-			await tick();
-			if (token !== navToken) return;
-			restoreScroll(scrollTop(), 1500);
-			settleEntrances(document.querySelector('.app-main'));
-		};
-		if (typeof document.startViewTransition !== 'function') return void swap();
-		delete root.dataset.navIn;
-		root.dataset.navDir = navDirection(route.path, to);
-		const vt = document.startViewTransition(swap);
-		shownTransition = vt;
-		void vt.finished.finally(() => {
-			if (shownTransition !== vt) return;
-			shownTransition = null;
-			delete root.dataset.navDir;
-			delete root.dataset.navIn;
-		});
+		for (const a of pageFade) a.cancel();
+		pageFade = [];
+		beginPageChange();
+		update();
+		await tick();
+		if (token !== navToken) return;
+		restoreScroll(scrollTop(), 1500);
+		const main = document.querySelector<HTMLElement>('.app-main');
+		settleEntrances(main);
+		if (!main || reducedMotion.current || typeof main.animate !== 'function') return;
+		const parts = [...(main.firstElementChild?.children ?? [])].filter((el): el is HTMLElement => el instanceof HTMLElement && !el.matches(STILL_PARTS));
+		pageFade = parts.map((el) => el.animate(PAGE_FOCUS, { duration: PAGE_FADE_MS, easing: PAGE_EASE }));
 	};
 	const ready = preload?.(to);
-	if (!ready) return run();
+	if (!ready) return void run();
 	const waited = new Promise((resolve) => window.setTimeout(resolve, PRELOAD_WAIT_MS));
-	void Promise.race([ready.catch(() => undefined), waited]).then(run);
+	void Promise.race([ready.catch(() => undefined), waited]).then(() => run());
 }
 
 /**
@@ -216,10 +228,31 @@ export function navigate(to: RoutePath): void {
 	transition(
 		to,
 		() => {
+			rememberPage();
 			pushEntry(to);
 			route.path = to;
 		},
 		() => 0
+	);
+}
+
+/**
+ * Reopens the page left last as it was left (scroll, filters), through a new history entry that
+ * shares its key: called again, it returns to the page just left, so two pages can be alternated.
+ */
+export function returnToPrevious(allowed: (path: RoutePath) => boolean): void {
+	const back = previousPage;
+	if (!back || back.path === route.path || !allowed(back.path)) return;
+	transition(
+		back.path,
+		() => {
+			rememberPage();
+			leaveEntry();
+			entryKey = back.key;
+			history.pushState({ key: back.key }, '', back.path);
+			route.path = back.path;
+		},
+		() => scrolls.get(back.key) ?? 0
 	);
 }
 
@@ -254,6 +287,7 @@ export function initRouter(): () => void {
 			transition(
 				to,
 				() => {
+					rememberPage();
 					enter();
 					route.path = to;
 				},

@@ -1,19 +1,22 @@
 <script lang="ts">
+	import { monthStep } from '$lib/monthKeys.svelte';
 	import { listLabel, merchantSearchQuery, transactionSearchText } from '$lib/merchantSearch';
-	import { refundOf, refundedBy } from '$lib/refunds.svelte';
-	import { shareRange } from '$lib/refunds';
+	import { getRefundStatuses, knownPeople, refundOf, refundedBy, shareExclusion, shareUi } from '$lib/refunds.svelte';
+	import { isLuccaConnected, openLuccaDraft } from '$lib/lucca.svelte';
+	import { isModuleActive } from '$lib/modules.svelte';
+	import { isShareLine } from '$lib/shareBudget';
+	import { claimDue, shareRange } from '$lib/refunds';
 	import RefundControl from '$lib/components/RefundControl.svelte';
 	import { restorePoint } from '$lib/history.svelte';
 	import { quickEntryStale } from '$lib/quickEntry.svelte';
 	import { segmented } from '$lib/actions/segmented';
-	import { flushSync, onMount, tick } from 'svelte';
+	import { flushSync, onMount, tick, untrack } from 'svelte';
 	import type { CategoryId, Transaction } from '$lib/types';
-	import { CATEGORIES, categorize, getCategory, isWealthMovement, txKey, VACATION_ELIGIBLE } from '$lib/categories';
+	import { assignDupIndexes, CATEGORIES, categorize, getCategory, ruleFor, isWealthMovement, txKey, VACATION_ELIGIBLE } from '$lib/categories';
 	import { getSubcategory, subcategorize, subcategoriesFor } from '$lib/subcategories';
 	import { budgetState, patchOverrides, setSubOverride } from '$lib/budget.svelte';
 	import { ruleImpact, rulesState, setOverrideAndPrompt, withdrawPrompt } from '$lib/rules.svelte';
-	import RulesCard from '$lib/components/RulesCard.svelte';
-	import { getTransactions, getMerchantCategoryMap, txState, addImported, resetImported, restoreImported, deleteTransactions, restoreTransactions, deletedCount, resetDeletedTombstones, updateImported, updateImportedMany, undoQuickMatches } from '$lib/store.svelte';
+	import { getTransactions, getMerchantCategoryMap, txState, addImported, resetImported, restoreImported, deleteTransactions, restoreTransactions, deletedCount, resetDeletedTombstones, updateImported, updateImportedMany, undoQuickMatches, type ImportFeedback } from '$lib/store.svelte';
 	import { isComputedEntry, isPending, isPlannedInstalment, signedAmount } from '$lib/data';
 	import { isBudgetFlow } from '$lib/totals';
 	import { flowKind } from '$lib/flow';
@@ -22,12 +25,18 @@
 	import { addTags, hasTag, removeTags, sameTags, splitTagInput, suggestTags, tagInventory, tagKey } from '$lib/tags';
 	import { calendarMonth, purchaseDate, purchaseMonthRange, rangePurchases, weekdayAverages, WEEKDAY_LABELS, WEEKDAY_NAMES } from '$lib/spendingCalendar';
 	import { fly } from 'svelte/transition';
+	import { cubicIn, cubicOut } from 'svelte/easing';
 	import { shiftMonthKey } from '$lib/insights';
 	import { todayIso } from '$lib/forecast';
-	import { accountOf } from '$lib/scope';
+	import { effectiveDate } from '$lib/vacationDate';
+	import { careDayOf, careLinks, type CareLink } from '$lib/ameli';
+	import { ameliState, openAmeliPdf } from '$lib/ameli.svelte';
+	import { ensureAmeliLoaded } from '$lib/monthTasks.svelte';
+	import { accountOf, isBankTx } from '$lib/scope';
 	import { merchantKey, merchantLabel } from '$lib/merchant';
 	import {
 		isExcluded,
+		isRuleExcluded,
 		isInternal,
 		internalCount,
 		excludeKeys,
@@ -44,8 +53,9 @@
 	import { decodeCsv, detectDelimiter, tokenize } from '$lib/csvCore';
 	import { guessMapping, savePreset, type CsvImportResult, type ImportPreset } from '$lib/importMapper';
 	import { parseCreditMutuelXlsx } from '$lib/xlsxCreditMutuel';
-	import { parseStatement, skipKnownMovements, STATEMENT_LABELS, type StatementResult } from '$lib/statements';
+	import { parseStatement, STATEMENT_LABELS, type StatementResult } from '$lib/statements';
 	import { parseKrakStatementPdf, KRAK_ACCOUNT_ID } from '$lib/pdfKrak';
+	import { krakLeftOut, matchesKrakActivitiesHeader, parseKrakActivitiesCsv } from '$lib/csvKrak';
 	import { saveKrakMonth } from '$lib/krakCard.svelte';
 	import { parseNatixisPdf } from '$lib/pdfNatixis';
 	import { applyNatixisPdfResult } from '$lib/natixisHoldings.svelte';
@@ -55,6 +65,29 @@
 	import { parseXlsx } from '$lib/xlsxCore';
 	import { registerAccounts, registerCsvAccount, accountLabel, accountKind, KIND_LABELS } from '$lib/accounts.svelte';
 	import { uiState, showToast, showSuccess } from '$lib/ui.svelte';
+	import { bankState, commitBankSync, dueForAutoSync, loadBankStatus, syncBank } from '$lib/bank.svelte';
+	import { setTxDisplay, txDisplay } from '$lib/txDisplay.svelte';
+	import TxFeed from '$lib/components/TxFeed.svelte';
+	import TxChanges from '$lib/components/TxChanges.svelte';
+	import TxDisplayMenu from '$lib/components/TxDisplayMenu.svelte';
+	import TxMerchants from '$lib/components/TxMerchants.svelte';
+	import TxReview from '$lib/components/TxReview.svelte';
+	import { isReviewed, reviewState } from '$lib/txReview.svelte';
+	import { isPrivateTx, togglePrivate } from '$lib/txPrivate.svelte';
+	import { dismissDuplicate, duplicateCount, duplicateOf } from '$lib/duplicates.svelte';
+	import { getSchedule } from '$lib/schedule.svelte';
+	import { addDays, isInflow } from '$lib/schedule';
+	import DateRail from '$lib/components/DateRail.svelte';
+	import PayIcon from '$lib/components/PayIcon.svelte';
+	import { METHOD_LABELS, paymentMethod, type PaymentMethod } from '$lib/paymentMethod';
+	import { expandForBudget, openSplit, splitOf } from '$lib/splits.svelte';
+	import { biggestPart } from '$lib/splits';
+	import { isPaypalMirror, paypalFundingOf, paypalPurchaseOf } from '$lib/paypal.svelte';
+	import { dayEndBalances, foldedRows, merchantFolds, merchantTable, recentStep, recurringIndex, recurringOf, searchDigest, type MerchantFold } from '$lib/txInsights';
+	import { beginVisit, noteListed, txSeen } from '$lib/txSeen.svelte';
+	import { getDataEnd, getFixedDebits } from '$lib/schedule.svelte';
+	import { getAccountsView } from '$lib/wealth.svelte';
+	import type { RecurringItem } from '$lib/forecast';
 	import { assetsState, assetOfTx, attachTx, detachTx, addAsset } from '$lib/assets.svelte';
 	import { noteOfTx } from '$lib/portage.svelte';
 	import { cashItemOf, isWalletWithdrawal, removeCashItem, setCashSpendCategory } from '$lib/wallet.svelte';
@@ -64,23 +97,42 @@
 	import MerchantMark from '$lib/components/MerchantMark.svelte';
 	import CategoryMark from '$lib/components/CategoryMark.svelte';
 	import InstalmentChip from '$lib/components/InstalmentChip.svelte';
+	import { anomalyOfTx, isAnomalySeen } from '$lib/anomaly.svelte';
+	import { deviationText } from '$lib/anomaly';
 	import MerchantHistory from '$lib/components/MerchantHistory.svelte';
 	import { datesSentence, dayDate, fileTarget, merchantHistory, type DateState } from '$lib/operationDetail';
 	import { edgeScrollStep, LONG_PRESS, paintRange, TOUCH_SLOP } from '$lib/dragSelect';
-	import RowsToggle from '$lib/components/RowsToggle.svelte';
 	import QuickEntryRow from '$lib/components/QuickEntryRow.svelte';
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import Skeleton from '$lib/components/Skeleton.svelte';
-	import PageTitle from '$lib/components/PageTitle.svelte';
+	import PageHeader from '$lib/components/PageHeader.svelte';
+	import Caption from '$lib/components/Caption.svelte';
+	import { listCaption } from '$lib/captions';
 	import DateRangePicker from '$lib/components/DateRangePicker.svelte';
+	import { DEFAULT_TX_OPENING, TX_LAST_PERIOD_KEY, TX_OPENING_KEY, TX_OPENINGS, openingMonth, parseLastPeriod, parseTxOpening, type TxOpening } from '$lib/txOpening';
+	import { persistJson } from '$lib/storage';
 	import { matchesAmazonHeader } from '$lib/amazonOrders';
 	import { applyAmazonImport, applyAmazonOrders, amazonMatchFor, type AmazonApplySummary } from '$lib/amazon.svelte';
 	import { isZip } from '$lib/unzip';
 	import { isAmazonArchive, readAmazonArchive } from '$lib/amazonArchive';
 	import { vacationState, assignedVacation, assignVacation, isDetached, vacationOf, vacationFor, addVacation, removeVacation, type VacationPeriod } from '$lib/vacations.svelte';
 	import { orderRange, rangeLabel, suggestVacationLabel } from '$lib/rangeCalendar';
-	import { closeContextMenu, contextActions, SEPARATOR, type MenuAction, type MenuInput } from '$lib/contextMenu.svelte';
+	import { closeContextMenu, contextActions, openContextMenu, SEPARATOR, type MenuAction, type MenuInput } from '$lib/contextMenu.svelte';
+	import { requestImport } from '$lib/importReview.svelte';
+	import MonthStrip from '$lib/components/MonthStrip.svelte';
+	import { monthBuckets, stackTop, type StripBar } from '$lib/monthStrip';
+	import { isPayPeriods, periodKeyOf, periodRangeOf } from '$lib/period.svelte';
+	import TxAiDock from '$lib/components/TxAiDock.svelte';
+	import { canAskTxAi, closeTxAi, noteCorrection, openTxAi, txAiPreview } from '$lib/txAi.svelte';
+	import { isTxAiOrder, orderText, type TxChange } from '$lib/txAi';
 	import { isMenuKey } from '$lib/contextMenuModel';
+	import { canPin, pinCurrentView } from '$lib/sidebar.svelte';
+	import { closestName, fold, highlightParts, parseSearch } from '$lib/searchQuery';
+	import { recentState, rememberSearch } from '$lib/recents.svelte';
+	import { highlightTerm, matchesText, parseTextQuery, type TextQuery } from '$lib/searchText';
+	import { deleteSearch, sameQuery, saveSearch, savedState, type SavedQuery } from '$lib/savedSearches.svelte';
+	import { cardTowns, shortLabel } from '$lib/readableLabel';
+	import { portal } from '$lib/actions/portal';
 
 	/**
 	 * Transactions page: full table, multi-account CSV/XLSX import, combinable filters. Right click
@@ -98,6 +150,8 @@
 	/** Date range (inclusive ISO bounds, '' = open): replaces the old per-month filter. */
 	let dateFrom = $state('');
 	let dateTo = $state('');
+	/** Learned rule whose operations are listed (from the rules panel), '' for none. */
+	let ruleFilter = $state('');
 	/** Amount bounds (absolute value), from the palette ('> 200'). */
 	let minAmount = $state<number | null>(null);
 	let maxAmount = $state<number | null>(null);
@@ -127,6 +181,21 @@
 	let subFilter = $state<string | null | undefined>(undefined);
 	/** 'Virements internes' filter (SPEC v13 §C.3): shows only those. */
 	let internalOnly = $state(false);
+	/** Only the operations new since the last visit (#324). */
+	let freshOnly = $state(false);
+	/** Only the debits that look taken twice (#332). */
+	let dupOnly = $state(false);
+	/** Only the operations whose refund is still awaited (#342). */
+	let refundOnly = $state(false);
+	const OPEN_CLAIMS: ReadonlySet<string> = new Set(['pending', 'partial', 'overdue']);
+	/** Parsed text of the search (#340, #341), kept for the last query (every row asks for the same). */
+	let textCache: { q: string; v: TextQuery | null } = { q: '', v: null };
+	function textQueryOf(q: string): TextQuery | null {
+		if (textCache.q !== q) textCache = { q, v: parseTextQuery(q) };
+		return textCache.v;
+	}
+	/** Only one payment method (#327), '' for all. */
+	let methodFilter = $state<PaymentMethod | ''>('');
 	/** Tag filter (selector or click on a chip): null = none. */
 	let tagFilter = $state<string | null>(null);
 	/** Account filter ('' = all). */
@@ -136,28 +205,69 @@
 	/** Last purchase day of a range slid on the calendar ('' = the single day `dayFilter`). */
 	let dayTo = $state('');
 	/** Page view: operation list or spending calendar. */
-	let view = $state<'liste' | 'calendrier'>('liste');
+	let view = $state<'liste' | 'fil' | 'calendrier' | 'changes'>(txDisplay.view);
 	const VIEWS = [
-		{ id: 'liste', label: 'Liste', title: 'Toutes les opérations' },
-		{ id: 'calendrier', label: 'Calendrier', title: 'Dépenses jour par jour, à la date d’achat' }
+		{ id: 'liste', label: 'Liste', title: 'Toutes les opérations, en tableau' },
+		{ id: 'fil', label: 'Fil', title: 'Un bloc par jour, comme une appli bancaire : logos, total du jour comparé à ta journée habituelle, échéances à venir en haut' },
+		{ id: 'calendrier', label: 'Calendrier', title: 'Dépenses jour par jour, à la date d’achat' },
+		{ id: 'changes', label: 'Ce qui change', title: 'Ce mois-ci contre le mois d’avant, commerçant par commerçant : nouveaux, en hausse, disparus' }
 	] as const;
 	/** List grouping switch: the date sort or the category mode (setGrouping); the short label keeps it on one line with the views on a phone. */
 	const GROUPINGS = [
 		{ id: 'date', label: 'Par date', short: 'Date', title: 'Opérations de la plus récente à la plus ancienne' },
-		{ id: 'category', label: 'Par catégorie', short: 'Catégorie', title: 'Une ligne par catégorie sur un mois, la plus grosse dépense d’abord : cliquer une catégorie la déplie' }
+		{ id: 'category', label: 'Par catégorie', short: 'Catégorie', title: 'Une ligne par catégorie sur un mois — La plus grosse d’abord ; clic sur une catégorie pour la déplier' },
+		{ id: 'merchant', label: 'Par commerçant', short: 'Commerçant', title: 'Une ligne par commerçant : total, nombre d’achats, moyenne, 12 mois, dernière fois' }
 	] as const;
+	/** « Par commerçant » (#333): the merchant table instead of the operations. */
+	let merchantMode = $state(false);
 	/** Selection mode (bulk edit) and checked txKey keys (reassigned: reactivity). */
 	let selectMode = $state(false);
 	let selected = $state<Set<string>>(new Set());
 	/** Last checked row (index in the page): Shift+click checks the range. */
 	let lastToggled = -1;
 
+	/** Criteria read in the search box (« lidl > 30 septembre »): offered as filters, Enter applies them. */
+	const smartQuery = $derived(parseSearch(searchInput, todayIso(), (id) => getCategory(id).label));
+	let searchFocused = $state(false);
+	/** The box holds an order for the AI (« range les Amazon de mars en Loisirs »): Enter sends it instead of searching. */
+	const aiOrder = $derived(canAskTxAi() && isTxAiOrder(searchInput));
+
+	/**
+	 * Text the list searches while typing: the box as typed when some operation holds it (« loyer »,
+	 * « free 2024 » stay plain searches), else its words without the criteria (« lidl > 30 » lists
+	 * Lidl until Enter applies the rest).
+	 */
+	const liveText = $derived.by(() => {
+		if (aiOrder) return '';
+		if (!smartQuery) return searchInput;
+		const raw = fold(searchInput.trim());
+		return raw && allTxs.some((tx) => transactionSearchText(tx).includes(raw)) ? searchInput : smartQuery.text;
+	});
+
 	// Full-text search debounce (150 ms)
 	$effect(() => {
-		const value = searchInput;
+		const value = liveText;
 		const id = window.setTimeout(() => (search = value), 150);
 		return () => window.clearTimeout(id);
 	});
+
+	/** Turns the criteria typed in the search box into filters, the rest stays searched. */
+	function applySmartQuery(): boolean {
+		const q = smartQuery;
+		if (!q) return false;
+		rememberSearch(searchInput);
+		searchInput = search = q.text;
+		if (q.categoryId) {
+			categoryFilter = q.categoryId;
+			subFilter = undefined;
+		}
+		if (q.type) typeFilter = q.type;
+		if (q.min !== undefined) minAmount = q.min;
+		if (q.max !== undefined) maxAmount = q.max;
+		if (q.from !== undefined) dateFrom = q.from;
+		if (q.to !== undefined) dateTo = q.to;
+		return true;
+	}
 
 	// ---- Sorting ----
 	type SortKey = 'date' | 'debit' | 'credit' | 'category';
@@ -186,7 +296,13 @@
 	 * filters when no period is chosen; back to the date sort, the period stays. A restored page never
 	 * comes through here, so its folds are kept.
 	 */
-	function setGrouping(mode: 'date' | 'category') {
+	function setGrouping(mode: 'date' | 'category' | 'merchant') {
+		merchantMode = mode === 'merchant';
+		if (mode === 'merchant') {
+			sortKey = 'date';
+			sortDir = 'desc';
+			return;
+		}
 		if (mode === 'date') {
 			sortKey = 'date';
 			sortDir = 'desc';
@@ -214,7 +330,7 @@
 	const allTxs = $derived(getListedTransactions());
 
 	const months = $derived(
-		[...new Set(allTxs.filter((tx) => !isPending(tx)).map((tx) => monthKeyOf(tx.booking_date)))].sort()
+		[...new Set(allTxs.filter((tx) => !isPending(tx)).map((tx) => periodKeyOf(tx.booking_date)))].sort()
 	);
 
 	/** Account of an operation (scope.ts); '' for a computed entry, outside any account. */
@@ -243,37 +359,155 @@
 	 * accounts or hidden operations. A purchase day chosen in the calendar overrides the period (a
 	 * purchase on 30/09 booked on 02/10 would fall outside a 'September' filter).
 	 */
-	function matchesFilters(tx: Transaction, q: string, forCalendar = false): boolean {
+	function matchesFilters(tx: Transaction, q: string, forCalendar = false, skip?: RescueFilter): boolean {
 		if (internalOnly && !isInternal(txKey(tx))) return false;
-		if (typeFilter !== 'all' && tx.credit_debit_indicator !== typeFilter) return false;
-		if (accountFilter && accountIdOf(tx) !== accountFilter) return false;
-		if (tagFilter !== null && !hasTag(tx.tags, tagFilter)) return false;
-		if (categoryFilter && categorize(tx, budgetState.overrides, undefined, getMerchantCategoryMap()) !== categoryFilter) return false;
-		if (subFilter !== undefined && subcategorize(tx, budgetState.overrides, undefined, getMerchantCategoryMap()) !== subFilter) return false;
+		if (freshOnly && !txSeen.fresh.has(txKey(tx))) return false;
+		if (methodFilter && paymentMethod(tx)?.method !== methodFilter) return false;
+		if (dupOnly && !duplicateOf(tx)) return false;
+		if (ruleFilter && (budgetState.overrides[txKey(tx)] || ruleFor(tx, rulesState.rules)?.keyword !== ruleFilter)) return false;
+		if (skip !== 'type' && typeFilter !== 'all' && tx.credit_debit_indicator !== typeFilter) return false;
+		if (skip !== 'account' && accountFilter && accountIdOf(tx) !== accountFilter) return false;
+		if (skip !== 'tag' && tagFilter !== null && !hasTag(tx.tags, tagFilter)) return false;
+		if (skip !== 'category' && categoryFilter && !(splitOf(tx)?.some((p) => p.category === categoryFilter) ?? categorize(tx, budgetState.overrides, undefined, getMerchantCategoryMap()) === categoryFilter)) return false;
+		if (skip !== 'category' && subFilter !== undefined && subcategorize(tx, budgetState.overrides, undefined, getMerchantCategoryMap()) !== subFilter) return false;
 		const assigned = vacationFilter ? assignedVacation(tx) : null;
 		if (vacationFilter && assigned && assigned.id !== vacationFilter.id) return false;
 		if (vacationFilter && !assigned && (isWealthMovement(tx) || isExcluded(txKey(tx)))) return false;
 		if (dayFilter && !forCalendar) {
 			const bought = purchaseDate(tx);
 			if (dayTo ? bought < dayFilter || bought > dayTo : bought !== dayFilter) return false;
-		} else if (!assigned && (!forCalendar || vacationFilter)) {
+		} else if (skip !== 'period' && !assigned && (!forCalendar || vacationFilter)) {
 			if (dateFrom && tx.booking_date < dateFrom) return false;
 			if (dateTo && tx.booking_date > dateTo) return false;
 		}
-		if (minAmount !== null && Math.abs(signedAmount(tx)) < minAmount) return false;
-		if (maxAmount !== null && Math.abs(signedAmount(tx)) > maxAmount) return false;
-		if (q && !transactionSearchText(tx).includes(q)) return false;
+		if (skip !== 'amount' && minAmount !== null && Math.abs(signedAmount(tx)) < minAmount) return false;
+		if (skip !== 'amount' && maxAmount !== null && Math.abs(signedAmount(tx)) > maxAmount) return false;
+		if (skip !== 'search' && q) {
+			const tq = textQueryOf(q);
+			if (tq && !matchesText(transactionSearchText(tx), Math.abs(signedAmount(tx)), tq)) return false;
+		}
+		if (refundOnly && !OPEN_CLAIMS.has(refundOf(txKey(tx))?.state ?? '')) return false;
 		return true;
 	}
 
+	/**
+	 * Months of the strip: the operations of the current filters whatever the period, spending per
+	 * month (income when the list holds no spending), each month split by its three largest categories
+	 * (a split operation counts through its parts). The heavy part of the strip, kept apart from the
+	 * period: the chosen dates are read untracked, only to reuse `filtered` while no period is set (the
+	 * same operations either way), so choosing months never runs this again.
+	 */
+	const stripMonths = $derived.by(() => {
+		if (dayFilter || vacationFilter) return [];
+		const q = fold(search.trim());
+		const today = todayIso();
+		const listed = untrack(() => !dateFrom && !dateTo) ? filtered : allTxs.filter((tx) => matchesFilters(tx, q, false, 'period'));
+		const base = listed.filter((tx) => !isExcluded(txKey(tx)) && !isPending(tx) && !isPlannedInstalment(tx) && tx.booking_date <= today);
+		const out = base.filter((tx) => signedAmount(tx) < 0);
+		const buckets = monthBuckets(out.length ? out : base, 60, isPayPeriods() ? { keyOf: periodKeyOf, range: periodRangeOf } : undefined);
+		if (buckets.length < 2) return [];
+		const overrides = budgetState.overrides;
+		const merchants = getMerchantCategoryMap();
+		const sums = buckets.map((b) => {
+			const byCategory = new Map<CategoryId, number>();
+			for (const tx of b.ops) {
+				for (const part of expandForBudget(tx)) {
+					const id = categorize(part, overrides, undefined, merchants);
+					byCategory.set(id, (byCategory.get(id) ?? 0) + Math.abs(signedAmount(part)));
+				}
+			}
+			return byCategory;
+		});
+		const stacks = stackTop(sums);
+		return buckets.map((b, i) => ({
+			month: b.month,
+			total: b.total,
+			count: b.ops.length,
+			parts: stacks[i]!.map((p) => ({ id: p.id, label: getCategory(p.id).label, color: getCategory(p.id).color, amount: Math.min(p.amount, b.total) }))
+		}));
+	});
+
+	/**
+	 * Month strip beside the title: the months of `stripMonths`, those of the period lit. A drag sets
+	 * the period, a click one month, a click on the only month shown clears it.
+	 */
+	const monthStrip = $derived(
+		stripMonths.map((b): StripBar => {
+			const [from, to] = monthBounds(b.month);
+			const lit = (!dateFrom || to >= dateFrom) && (!dateTo || from <= dateTo);
+			const whole = (!dateFrom || from >= dateFrom) && (!dateTo || to <= dateTo);
+			return { ...b, state: !lit ? 'off' : whole ? 'on' : 'partial' };
+		})
+	);
+
+	function pickPeriod(a: number, b: number) {
+		const from = monthBounds(monthStrip[a]!.month)[0];
+		const to = monthBounds(monthStrip[b]!.month)[1];
+		if (a === b && dateFrom === from && dateTo === to) {
+			dateFrom = '';
+			dateTo = '';
+			return;
+		}
+		dateFrom = from;
+		dateTo = to;
+	}
+
+	/** Filters an empty list can drop to find operations again. */
+	type RescueFilter = 'period' | 'amount' | 'category' | 'type' | 'account' | 'tag' | 'search';
+
+	/**
+	 * Empty list: the filters whose removal brings operations back (with how many), and the name
+	 * closest to a mistyped search (« lidle » → « Lidl »).
+	 */
+	const rescue = $derived.by(() => {
+		if (filtered.length > 0 || allTxs.length === 0) return null;
+		const q = fold(search.trim());
+		const active: [RescueFilter, boolean, string, () => void][] = [
+			['period', !dayFilter && (dateFrom !== '' || dateTo !== ''), 'sans la période', () => ((dateFrom = ''), (dateTo = ''))],
+			['amount', minAmount !== null || maxAmount !== null, 'sans le montant', () => ((minAmount = null), (maxAmount = null))],
+			['category', categoryFilter !== '' || subFilter !== undefined, 'toutes catégories', () => ((categoryFilter = ''), (subFilter = undefined))],
+			['type', typeFilter !== 'all', 'débits et crédits', () => (typeFilter = 'all')],
+			['account', accountFilter !== '', 'tous comptes', () => (accountFilter = '')],
+			['tag', tagFilter !== null, 'sans le tag', () => (tagFilter = null)],
+			['search', q !== '', 'sans la recherche', () => (searchInput = search = '')]
+		];
+		const widen = active
+			.filter(([, on]) => on)
+			.map(([id, , label, apply]) => ({ label, apply, count: allTxs.filter((tx) => matchesFilters(tx, q, false, id)).length }))
+			.filter((w) => w.count > 0)
+			.sort((a, b) => b.count - a.count)
+			.slice(0, 3);
+		let suggestion: string | null = null;
+		if (q) {
+			const names = new Map<string, number>();
+			for (const tx of allTxs) {
+				const name = listLabel(tx);
+				if (name) names.set(name, (names.get(name) ?? 0) + 1);
+			}
+			suggestion = closestName(search, names);
+		}
+		return { widen, suggestion };
+	});
+
 	/** Filtered results (reactive, combinable filters). */
 	const filtered = $derived.by(() => {
-		const q = search.trim().toLowerCase();
+		const q = fold(search.trim());
 		return allTxs.filter((tx) => matchesFilters(tx, q));
 	});
 
 	// ---- Spending calendar, at the purchase date ----
-	const catOfTx = (tx: Transaction): CategoryId => categorize(tx, budgetState.overrides, undefined, getMerchantCategoryMap());
+	/** Category a row shows: the biggest part of a split operation (#328), its own otherwise. */
+	$effect(() => ensureAmeliLoaded());
+	/** Health expenses tied to the ameli payment that covers them, by operation key (#377). */
+	const careByTx = $derived.by((): Map<string, CareLink> => {
+		if (!ameliState.data.payments.length) return new Map();
+		const spends = getTransactions().filter((t) => isBankTx(t) && signedAmount(t) < 0 && catOfTx(t) === 'sante').map((t) => ({ item: txKey(t), amount: -signedAmount(t), day: effectiveDate(t) }));
+		return careLinks(ameliState.data.payments, spends);
+	});
+	const catOfTx = (tx: Transaction): CategoryId => {
+		const parts = splitOf(tx);
+		return parts ? biggestPart(parts).category : categorize(tx, budgetState.overrides, undefined, getMerchantCategoryMap());
+	};
 
 	/**
 	 * Calendar operations: active filters except period and day, without the operations hidden from
@@ -281,7 +515,7 @@
 	 */
 	const calendarTxs = $derived.by(() => {
 		if (view !== 'calendrier') return [];
-		const q = search.trim().toLowerCase();
+		const q = fold(search.trim());
 		return allTxs.filter((tx) => !isExcluded(txKey(tx)) && matchesFilters(tx, q, true));
 	});
 	/** Category of each calendar operation: computed once per change, not once per derived view. */
@@ -487,10 +721,45 @@
 		if (dayFilter) vacationFrom(dayFilter, dayTo || dayFilter);
 	}
 
-	function showView(next: 'liste' | 'calendrier') {
+	function showView(next: 'liste' | 'fil' | 'calendrier' | 'changes') {
 		view = next;
-		if (next === 'calendrier') exitSelect();
+		if (next !== 'liste') {
+			exitSelect();
+			merchantMode = false;
+		}
+		if (next === 'fil') setGrouping('date');
+		if (next !== 'calendrier') setTxDisplay({ view: next });
 	}
+
+	/** Display settings popover (#311). */
+	let displayOpen = $state(false);
+
+	/** Main account (most operations of the last 4 months, old statements carrying no account id): its badge is left out with « Compte seulement s’il change ». */
+	const mainAccount = $derived.by(() => {
+		const count = new Map<string, number>();
+		const since = shiftIsoDays(todayIso(), -120);
+		for (const t of getTransactions()) {
+			if (isComputedEntry(t) || t.source === 'manual' || !t.booking_date || t.booking_date < since) continue;
+			const a = t.account ?? 'cm';
+			count.set(a, (count.get(a) ?? 0) + 1);
+		}
+		return [...count].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'cm';
+	});
+	const showBadge = (tx: Transaction) => !(txDisplay.smartBadges && !isComputedEntry(tx) && (tx.account ?? 'cm') === mainAccount);
+	/** Sorted by date with day headers, the date column goes. */
+	const showDateCol = $derived(!(txDisplay.dayHeaders && sortKey === 'date'));
+	/** Swile / culture voucher line written lightly (#311). */
+	const isVoucherLine = (tx: Transaction) => txDisplay.lightVouchers && tx.source === 'portage' && /^Payé en (Swile|chèques culture)\s*:/i.test(tx.remittance_information[0] ?? '');
+	/** Towns read in the card labels (#346): left out of the short labels. */
+	const towns = $derived(cardTowns(allTxs.map((t) => t.remittance_information.join(' '))));
+	const shownLabel = (tx: Transaction) => {
+		const base = isVoucherLine(tx) ? displayLabel(tx).replace(/^Payé en (Swile|chèques culture)\s*:\s*/i, '') : displayLabel(tx);
+		return txDisplay.shortLabels && !isComputedEntry(tx) ? shortLabel(base, towns) : base;
+	};
+	const shiftIsoDays = (iso: string, k: number) => new Date(Date.parse(`${iso}T12:00:00Z`) + k * 86_400_000).toISOString().slice(0, 10);
+	/** Weight of an amount (#312): big spends stand out, the small change fades. */
+	const amountWeight = (amount: number) => (Math.abs(amount) >= 100 ? 'amt-big' : Math.abs(amount) < 5 ? 'amt-small' : '');
+	const dayLong = (iso: string) => new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }).format(new Date(`${iso}T12:00:00Z`));
 
 	/**
 	 * Sort value of a Débit/Crédit column: |amount| when the row has a value in this column, null
@@ -513,13 +782,13 @@
 	 */
 	const periodMonths = $derived.by(() => {
 		if (sortKey !== 'category' || vacationFilter) return [];
-		const q = search.trim().toLowerCase();
-		return monthsWithRows(allTxs.filter((tx) => matchesFilters(tx, q, true)));
+		const q = fold(search.trim());
+		return monthsWithRows(allTxs.filter((tx) => matchesFilters(tx, q, true)), periodKeyOf);
 	});
 	/** Month the period picker covers exactly ('' for the whole period or any other range); a purchase day overrides it. */
-	const periodMonth = $derived(dayFilter ? '' : rangeMonth(dateFrom, dateTo));
+	const periodMonth = $derived(dayFilter ? '' : rangeMonth(dateFrom, dateTo, isPayPeriods() ? periodKeyOf : undefined));
 	/** Month the stepper shows: the chosen one, else the month the range ends in, else the latest with operations. */
-	const stepperMonth = $derived(periodMonth || monthKeyOf(dayFilter || dateTo || dateFrom) || (periodMonths.at(-1) ?? ''));
+	const stepperMonth = $derived(periodMonth || (dayFilter || dateTo || dateFrom ? periodKeyOf(dayFilter || dateTo || dateFrom) : '') || (periodMonths.at(-1) ?? ''));
 	const prevMonth = $derived(stepMonth(periodMonths, stepperMonth, -1));
 	const nextMonth = $derived(stepMonth(periodMonths, stepperMonth, 1));
 	/** No date bound and no purchase day: « Toute la période ». */
@@ -553,7 +822,7 @@
 	 * categoryView); pending rows and empty cells last, except the expected instalments of a payment
 	 * in several times, sorted by their date.
 	 */
-	const sorted = $derived.by(() => {
+	const sortedAll = $derived.by(() => {
 		if (categoryView) return categoryView.rows;
 		const dir = sortDir === 'asc' ? 1 : -1;
 		const last = (tx: Transaction) => isPending(tx) && !isPlannedInstalment(tx);
@@ -566,6 +835,335 @@
 			return (va - vb) * dir;
 		});
 	});
+
+	/** Fixed recurring series by key (#322, #323). */
+	const fixedIndex = $derived(recurringIndex(getFixedDebits()));
+	/**
+	 * Repeated purchases folded into their latest row (#323): list sorted by date, no search typed; the
+	 * spending of one merchant within one month, never a fixed recurring debit nor a transfer.
+	 */
+	const folds = $derived(
+		txDisplay.foldRepeats && view === 'liste' && sortKey === 'date' && !search.trim()
+			? merchantFolds(
+					sortedAll,
+					(tx) => (merchantKey(tx.remittance_information) ? `${merchantKey(tx.remittance_information)}|${periodKeyOf(tx.booking_date)}` : ''),
+					(tx) => countedFlow(tx) && signedAmount(tx) < 0 && !isComputedEntry(tx) && flowKind(catOfTx(tx)) === 'expense' && !recurringOf(tx, fixedIndex)
+				)
+			: null
+	);
+	let openFolds = $state<Set<string>>(new Set());
+	const sorted = $derived(folds ? foldedRows(sortedAll, folds, openFolds) : sortedAll);
+	/** Fold a row stands for while it is closed. */
+	function closedFold(tx: Transaction): MerchantFold | null {
+		const f = folds?.get(tx);
+		return f && f.rep === tx && !openFolds.has(f.key) ? f : null;
+	}
+	/** Opened fold whose latest row this is (its « replier » chip). */
+	const openedFold = (tx: Transaction): MerchantFold | null => {
+		const f = folds?.get(tx);
+		return f && f.rep === tx && openFolds.has(f.key) ? f : null;
+	};
+	function toggleMerchantFold(f: MerchantFold) {
+		const next = new Set(openFolds);
+		if (!next.delete(f.key)) next.add(f.key);
+		openFolds = next;
+	}
+
+	const recurring = $derived(txDisplay.recurringMark ? fixedIndex : new Map<string, RecurringItem>());
+	const CADENCE_TEXT = { hebdomadaire: 'chaque semaine', mensuelle: 'chaque mois', trimestrielle: 'chaque trimestre', annuelle: 'chaque année' } as const;
+	function recurringTitle(r: RecurringItem): string {
+		const lines = [`Prélèvement récurrent, ${CADENCE_TEXT[r.cadence]}`, `Prochain vers le ${formatDateShort(r.nextDate)} · ${formatEUR(r.amount)}`];
+		if (r.priceStep) lines.push(`Prix : ${formatEUR(r.priceStep.from)} → ${formatEUR(r.priceStep.to)} depuis le ${formatDateShort(r.priceStep.since)}`);
+		return lines.join('\n');
+	}
+
+	/** One bank account listed by date with an anchored balance: its end-of-day balance on the day headers (#321). */
+	const balanceAccount = $derived.by(() => {
+		if (!txDisplay.endBalance || sortKey !== 'date' || view !== 'liste') return null;
+		const ids = new Set(filtered.filter((t) => isBankTx(t) && !isComputedEntry(t) && !isPending(t)).map(accountOf));
+		if (ids.size !== 1) return null;
+		const id = [...ids][0]!;
+		const a = getAccountsView().find((v) => v.id === id);
+		return a && (a.computedFrom === 'balance' || a.declared !== undefined) ? a : null;
+	});
+	const endBalances = $derived(balanceAccount ? dayEndBalances(getTransactions(), balanceAccount.id, balanceAccount.balance) : null);
+
+	/** Operations new since the last visit (#324): marked during this visit, saved as seen at once. */
+	beginVisit();
+	const freshKeys = $derived(txDisplay.newMarks ? txSeen.fresh : new Set<string>());
+	const freshCount = $derived(freshKeys.size ? allTxs.filter((t) => freshKeys.has(txKey(t))).length : 0);
+	$effect(() => {
+		if (!txState.loaded) return;
+		const keys = allTxs.filter((t) => !isComputedEntry(t) && !isPlannedInstalment(t)).map(txKey);
+		if (keys.length) untrack(() => noteListed(keys));
+	});
+	$effect(() => {
+		if (freshOnly && !freshCount) untrack(() => (freshOnly = false));
+	});
+
+	/** Digest of a search (#325): counted like the page totals. */
+	const digest = $derived(search.trim() && view === 'liste' ? searchDigest(filtered, (t) => countedFlow(t)) : null);
+	function lastText(iso: string): string {
+		const n = Math.round((Date.parse(`${todayIso()}T12:00:00Z`) - Date.parse(`${iso}T12:00:00Z`)) / 86_400_000);
+		return n === 0 ? 'aujourd’hui' : n === 1 ? 'hier' : n < 0 ? `le ${formatDateShort(iso)}` : `il y a ${n} j`;
+	}
+
+	/** « Ce qui change » (#326): the operations of every filter but the period, hidden transfers left out. */
+	const changesTxs = $derived.by(() => {
+		if (view !== 'changes') return [];
+		const q = fold(search.trim());
+		return allTxs.filter((tx) => !isExcluded(txKey(tx)) && matchesFilters(tx, q, false, 'period'));
+	});
+	/** Today, or the data's last day when the statements stop earlier (a month is compared up to it). */
+	const changesToday = $derived(getDataEnd() && getDataEnd() < todayIso() ? getDataEnd() : todayIso());
+	let changesView = $state<ReturnType<typeof TxChanges> | undefined>();
+	function pickChange(tx: Transaction) {
+		showView('liste');
+		filterMerchant(tx);
+	}
+
+	/** Date rail (#330, trial): the list sorted by date over more than one page. */
+	let headFolded = $state(false);
+	const showRail = $derived(txDisplay.dateRail && view === 'liste' && !merchantMode && sortKey === 'date' && sorted.length > PAGE_SIZE && !expandedKey && headFolded);
+	/** Goes to row `index` of the whole list: its page, then the row in view. */
+	async function jumpTo(index: number) {
+		const target = Math.floor(index / PAGE_SIZE) + 1;
+		if (page !== target) {
+			page = target;
+			await tick();
+		}
+		document.querySelector<HTMLElement>(`tr[data-row-index="${index % PAGE_SIZE}"]`)?.scrollIntoView({ block: 'center' });
+	}
+
+	const groupingNow = $derived(merchantMode ? 'merchant' : sortKey);
+
+	/** Word highlighted in the labels: the first plain word of the search. */
+	const searchHighlight = $derived(highlightTerm(parseTextQuery(search)));
+
+	/** Filters shown as chips inside the search field (#338). */
+	const fieldChips = $derived.by(() => {
+		const out: { id: string; label: string; color?: string; clear: () => void }[] = [];
+		if (categoryFilter) out.push({ id: 'cat', label: getCategory(categoryFilter).label, color: getCategory(categoryFilter).color, clear: () => ((categoryFilter = ''), (subFilter = undefined)) });
+		if (typeFilter !== 'all') out.push({ id: 'type', label: typeFilter === 'CRDT' ? 'Crédits' : 'Débits', clear: () => (typeFilter = 'all') });
+		if (accountFilter) out.push({ id: 'account', label: accountOptions.find((a) => a.id === accountFilter)?.label ?? accountFilter, clear: () => (accountFilter = '') });
+		if (tagFilter !== null) out.push({ id: 'tag', label: `#${tagFilter}`, clear: () => (tagFilter = null) });
+		return out;
+	});
+	let addOpen = $state(false);
+	let searchField = $state<HTMLInputElement | null>(null);
+
+	/** Merchants offered while typing (#339): purchases and spending, latest operation for the label and logo. */
+	const merchantIndex = $derived.by(() => {
+		const m = new Map<string, { key: string; tx: Transaction; count: number; spend: number; text: string }>();
+		for (const tx of allTxs) {
+			if (isComputedEntry(tx) || isPending(tx)) continue;
+			const key = merchantKey(tx.remittance_information);
+			if (!key) continue;
+			const row = m.get(key) ?? { key, tx, count: 0, spend: 0, text: '' };
+			row.count++;
+			if (signedAmount(tx) < 0) row.spend -= signedAmount(tx);
+			if (tx.booking_date >= row.tx.booking_date) row.tx = tx;
+			m.set(key, row);
+		}
+		for (const row of m.values()) row.text = fold(`${row.key} ${listLabel(row.tx)}`);
+		return [...m.values()].sort((a, b) => b.count - a.count);
+	});
+	interface Suggestion {
+		id: string;
+		group: string;
+		label: string;
+		detail?: string;
+		color?: string;
+		tx?: Transaction;
+		chips?: string[];
+		apply: () => void;
+	}
+	let suggestHidden = $state(false);
+	let suggestAt = $state(-1);
+	const suggestions = $derived.by((): Suggestion[] => {
+		if (!searchFocused || suggestHidden || aiOrder) return [];
+		const raw = searchInput.trim();
+		if (!raw) return recentState.searches.slice(0, 5).map((r) => ({ id: `r:${r}`, group: 'Recherches récentes', label: r, apply: () => (searchInput = search = r) }));
+		const qf = fold(raw);
+		if (qf.length < 2) return [];
+		const out: Suggestion[] = [];
+		if (smartQuery) out.push({ id: 'smart', group: 'Filtrer', label: smartQuery.text || 'ces critères', chips: smartQuery.chips, apply: () => void applySmartQuery() });
+		for (const m of merchantIndex.filter((m) => m.text.includes(qf)).slice(0, 5)) {
+			out.push({ id: `m:${m.key}`, group: 'Commerçants', label: listLabel(m.tx), detail: `${m.count} opération${m.count > 1 ? 's' : ''}${m.spend ? ` · ${formatEUR(m.spend)}` : ''}`, tx: m.tx, apply: () => { rememberSearch(searchInput); searchInput = search = merchantSearchQuery(m.tx); } });
+		}
+		for (const c of CATEGORIES.filter((c) => fold(c.label).includes(qf)).slice(0, 3)) {
+			out.push({ id: `c:${c.id}`, group: 'Catégories', label: c.label, color: c.color, apply: () => { categoryFilter = c.id; subFilter = undefined; searchInput = search = ''; } });
+		}
+		for (const t of tagCounts.filter((t) => fold(t.tag).includes(qf)).slice(0, 3)) {
+			out.push({ id: `t:${t.tag}`, group: 'Tags', label: `#${t.tag}`, detail: `${t.count}`, apply: () => { tagFilter = t.tag; searchInput = search = ''; } });
+		}
+		return out;
+	});
+	$effect(() => {
+		void searchInput;
+		untrack(() => {
+			suggestAt = -1;
+			suggestHidden = false;
+		});
+	});
+	function onSearchKeydown(e: KeyboardEvent) {
+		if (e.key === 'ArrowDown' && suggestions.length) {
+			e.preventDefault();
+			suggestAt = (suggestAt + 1) % suggestions.length;
+		} else if (e.key === 'ArrowUp' && suggestions.length) {
+			e.preventDefault();
+			suggestAt = suggestAt <= 0 ? suggestions.length - 1 : suggestAt - 1;
+		} else if (e.key === 'Enter') {
+			if (suggestAt >= 0 && suggestions[suggestAt]) {
+				e.preventDefault();
+				suggestions[suggestAt]!.apply();
+				suggestHidden = true;
+			} else if (askAiFromSearch() || applySmartQuery()) e.preventDefault();
+		} else if (e.key === 'Escape' && suggestions.length) {
+			e.preventDefault();
+			e.stopPropagation();
+			suggestHidden = true;
+		} else if (e.key === 'Backspace' && !searchInput && fieldChips.length) {
+			fieldChips.at(-1)!.clear();
+		}
+	}
+
+	/** Saved searches (#344): the search and filters of now, and this month's spending under each saved one. */
+	const currentQuery = $derived<SavedQuery>({ search: searchInput.trim(), categoryFilter, typeFilter, accountFilter, tagFilter, minAmount, maxAmount, methodFilter });
+	const canSave = $derived(!!(currentQuery.search || categoryFilter || typeFilter !== 'all' || accountFilter || tagFilter !== null || minAmount !== null || maxAmount !== null || methodFilter));
+	function matchesSaved(tx: Transaction, q: SavedQuery, tq: TextQuery | null): boolean {
+		if (q.categoryFilter && !(splitOf(tx)?.some((p) => p.category === q.categoryFilter) ?? catOfTx(tx) === q.categoryFilter)) return false;
+		if (q.typeFilter !== 'all' && tx.credit_debit_indicator !== q.typeFilter) return false;
+		if (q.accountFilter && accountIdOf(tx) !== q.accountFilter) return false;
+		if (q.tagFilter !== null && !hasTag(tx.tags, q.tagFilter)) return false;
+		const a = Math.abs(signedAmount(tx));
+		if ((q.minAmount !== null && a < q.minAmount) || (q.maxAmount !== null && a > q.maxAmount)) return false;
+		if (q.methodFilter && paymentMethod(tx)?.method !== q.methodFilter) return false;
+		return !tq || matchesText(transactionSearchText(tx), a, tq);
+	}
+	/** What a category filter counts of an operation: its matching parts when split, otherwise all of it. */
+	function partsCounted(tx: Transaction, category: '' | CategoryId): Transaction[] {
+		const parts = expandForBudget(tx);
+		return category && parts.length > 1 ? parts.filter((p) => p.virtual_category === category) : parts;
+	}
+	const savedTotals = $derived.by(() => {
+		const out = new Map<string, number>();
+		if (!savedState.list.length) return out;
+		const month = allTxs.filter((t) => t.booking_date && periodKeyOf(t.booking_date) === dataMonth && countedFlow(t));
+		for (const sv of savedState.list) {
+			const tq = sv.query.search ? parseTextQuery(sv.query.search) : null;
+			out.set(sv.id, Math.round(-month.filter((t) => matchesSaved(t, sv.query, tq)).flatMap((t) => partsCounted(t, sv.query.categoryFilter)).reduce((a, t) => a + signedAmount(t), 0) * 100) / 100);
+		}
+		return out;
+	});
+	function applySaved(q: SavedQuery) {
+		resetFilters();
+		searchInput = search = q.search;
+		categoryFilter = q.categoryFilter;
+		typeFilter = q.typeFilter;
+		accountFilter = q.accountFilter;
+		tagFilter = q.tagFilter;
+		minAmount = q.minAmount;
+		maxAmount = q.maxAmount;
+		methodFilter = q.methodFilter;
+	}
+	let savingOpen = $state(false);
+	let savingName = $state('');
+	function openSaving() {
+		savingName = currentQuery.search || (categoryFilter ? getCategory(categoryFilter).label : tagFilter ?? '');
+		savingOpen = true;
+	}
+	function confirmSaving() {
+		if (!savingName.trim()) return;
+		saveSearch(savingName, currentQuery);
+		savingOpen = false;
+		showSuccess(`Recherche « ${savingName.trim()} » enregistrée`);
+	}
+
+	/** Month of the saved pills' totals: the current one, or the data's last when the statements stop earlier. */
+	const dataMonth = $derived(periodKeyOf(changesToday));
+	/** « Focus mois » (#352): the whole period listed by date, the other months faded. */
+	const focusOn = $derived(txDisplay.focusMonth && view === 'liste' && sortKey === 'date' && !dateFrom && !dateTo && !dayFilter && !vacationFilter);
+
+	/** Quick pills (#342). */
+	const thisMonth = $derived(periodKeyOf(todayIso()));
+	const openClaims = $derived(getRefundStatuses().filter((c) => OPEN_CLAIMS.has(c.state)).length);
+
+	/** « Trouver les semblables » (#343): the merchant, amounts within ±40 % (when others fall in), the whole period. */
+	function findSimilar(tx: Transaction) {
+		const abs = Math.abs(signedAmount(tx));
+		const query = merchantSearchQuery(tx);
+		const lo = Math.floor(abs * 0.6);
+		const hi = Math.ceil(abs * 1.4);
+		const tq = parseTextQuery(query);
+		const others = allTxs.filter((t) => t !== tx && (!tq || matchesText(transactionSearchText(t), Math.abs(signedAmount(t)), tq)) && Math.abs(signedAmount(t)) >= lo && Math.abs(signedAmount(t)) <= hi).length;
+		resetFilters();
+		merchantMode = false;
+		if (view !== 'liste') showView('liste');
+		searchInput = search = query;
+		if (others > 0) {
+			minAmount = lo;
+			maxAmount = hi;
+		}
+		showSuccess(`Semblables : ${listLabel(tx)}${others > 0 ? `, de ${lo} à ${hi} €` : ''}`);
+	}
+
+	/** Review mode (#336): the operations of the period chosen, else of the latest month, oldest first. */
+	const reviewMonth = $derived(dateFrom || dateTo || dayFilter || vacationFilter ? '' : changesToday.slice(0, 7));
+	const reviewScope = $derived.by(() => {
+		if (view !== 'liste' || merchantMode) return [];
+		const base = reviewMonth ? filtered.filter((t) => t.booking_date.slice(0, 7) === reviewMonth) : filtered;
+		return base.filter((t) => !isPending(t) && !isComputedEntry(t) && !isPaypalMirror(txKey(t))).sort((a, b) => a.booking_date.localeCompare(b.booking_date));
+	});
+	const reviewSeen = $derived(reviewScope.filter(isReviewed).length);
+	/** Keys frozen when the review opens: a recategorised row stays in it even under a category filter. */
+	let reviewKeys = $state<string[]>([]);
+	const reviewList = $derived.by(() => {
+		if (!reviewState.open) return [];
+		const byKey = new Map(allTxs.map((t) => [txKey(t), t]));
+		return reviewKeys.map((k) => byKey.get(k)).filter((t): t is Transaction => !!t);
+	});
+	function openReview() {
+		reviewKeys = reviewScope.map(txKey);
+		reviewState.open = true;
+	}
+	function reviewMarks(tx: Transaction): string[] {
+		const out: string[] = [];
+		const pay = paymentMethod(tx);
+		if (pay) out.push(`${METHOD_LABELS[pay.method]}${pay.detail ? ` · ${pay.detail}` : ''}`);
+		if (recurringOf(tx, fixedIndex)) out.push('↻ récurrent');
+		if (paypalPurchaseOf(tx)) out.push('via PayPal');
+		if (splitOf(tx)) out.push(`divisée ÷${splitOf(tx)!.length}`);
+		if (isExcluded(txKey(tx))) out.push('masquée du budget');
+		if (duplicateOf(tx)) out.push('doublon ?');
+		return out;
+	}
+	function reviewNote(tx: Transaction, note: string) {
+		if ((tx.note ?? '') !== note && updateImported(txKey(tx), { note })) showSuccess('Note enregistrée');
+	}
+	const reviewCanHide = (tx: Transaction) => !isComputedEntry(tx) && !isRuleExcluded(txKey(tx)) && !isWalletWithdrawal(txKey(tx)) && !shareExclusion(txKey(tx));
+	/** Merchant table (#333): the filtered spending (no transfer nor income), their 12 months under the same filters. */
+	const merchantRows = $derived.by(() => {
+		if (!merchantMode || view !== 'liste') return [];
+		const q = fold(search.trim());
+		const history = allTxs.filter((tx) => matchesFilters(tx, q, false, 'period'));
+		return merchantTable(filtered, history, (tx) => merchantKey(tx.remittance_information), (tx) => countedFlow(tx) && flowKind(catOfTx(tx)) === 'expense', changesToday);
+	});
+	function pickMerchant(tx: Transaction) {
+		merchantMode = false;
+		filterMerchant(tx);
+	}
+
+	/** Debits of the next 7 days above the list (#334): newest first, page 1, no filter; never an instalment already listed. Folded to one line until asked for (kept with the page snapshot). */
+	let upcomingOpen = $state(false);
+	const upcoming = $derived.by(() => {
+		if (!txDisplay.upcomingBand || view !== 'liste' || merchantMode || sortKey !== 'date' || sortDir !== 'desc' || page !== 1 || filtersActive) return [];
+		const end = addDays(today, 7);
+		return getSchedule(9)
+			.filter((i) => i.date > today && i.date <= end && i.amount !== undefined && !isInflow(i) && !i.id.startsWith('instalment:') && !i.tentative && !i.done)
+			.sort((a, b) => a.date.localeCompare(b.date));
+	});
+	const upcomingTotal = $derived(upcoming.reduce((a, i) => a + (i.amount ?? 0), 0));
 
 	const pageCount = $derived(Math.max(1, Math.ceil(sorted.length / PAGE_SIZE)));
 	const paginated = $derived(sorted.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE));
@@ -594,7 +1192,10 @@
 	const hasTags = $derived(paginated.some((tx) => (tx.tags?.length ?? 0) > 0));
 	const hasChecked = $derived(paginated.some((tx) => tx.checked));
 	const hasBalance = $derived(paginated.some((tx) => tx.balance_after !== undefined));
-	const colCount = $derived(7 + (hasTags ? 1 : 0) + (hasChecked ? 1 : 0) + (hasBalance ? 1 : 0) + (selectMode ? 1 : 0));
+	/** Without day headers, the end-of-day balance (#321) gets its own column, written on each day's first row. */
+	const dayBalanceCol = $derived(!!endBalances && showDateCol && !hasBalance);
+		const colCount = $derived(7 - (showDateCol ? 0 : 1) - (txDisplay.oneAmount ? 1 : 0) + (hasTags ? 1 : 0) + (hasChecked ? 1 : 0) + (hasBalance ? 1 : 0) + (dayBalanceCol ? 1 : 0) + (selectMode ? 1 : 0));
+	const upSpan = $derived(colCount - (txDisplay.oneAmount ? 1 : 2) - (hasBalance ? 1 : 0) - (dayBalanceCol ? 1 : 0));
 
 	// Back to page 1 when the FILTERS or the sort change, no longer when the row count moves (a
 	// deletion or recategorisation on page 4 sent you back to page 1); a page restored by Back,
@@ -617,6 +1218,22 @@
 	function isOneOf<T extends string>(value: unknown, options: readonly T[]): value is T {
 		return options.includes(value as T);
 	}
+
+	/** Period the page opens on when reached afresh (see txOpening.ts), and the last period looked at. */
+	function readStored(key: string): unknown {
+		try {
+			return JSON.parse(localStorage.getItem(key) ?? 'null');
+		} catch {
+			return null;
+		}
+	}
+	let txOpening = $state<TxOpening>(typeof localStorage === 'undefined' ? DEFAULT_TX_OPENING : parseTxOpening(readStored(TX_OPENING_KEY)));
+	function setTxOpening(id: TxOpening) {
+		txOpening = id;
+		persistJson(TX_OPENING_KEY, id);
+	}
+	let snapshotRestored = false;
+	let openingPending = $state(false);
 
 	/**
 	 * Back, Forward and a reload give the list back as it was left: search, filters, view, sort, folded
@@ -649,9 +1266,11 @@
 			calMonth,
 			calFrom: calPanel?.from ?? '',
 			calTo: calPanel?.to ?? '',
-			calOpenKey
+			calOpenKey,
+			upcomingOpen
 		}),
 		(saved: Record<string, unknown>) => {
+			snapshotRestored = true;
 			if (typeof saved.search === 'string') searchInput = search = saved.search;
 			if (saved.categoryFilter === '' || isOneOf(saved.categoryFilter, CATEGORIES.map((c) => c.id))) categoryFilter = saved.categoryFilter;
 			if (isOneOf(saved.typeFilter, ['all', 'CRDT', 'DBIT'])) typeFilter = saved.typeFilter;
@@ -678,8 +1297,27 @@
 			if (typeof saved.calMonth === 'string') calMonth = saved.calMonth;
 			if (typeof saved.calFrom === 'string' && typeof saved.calTo === 'string' && saved.calFrom) calPanel = { from: saved.calFrom, to: saved.calTo || saved.calFrom };
 			if (saved.calOpenKey === null || typeof saved.calOpenKey === 'string') calOpenKey = saved.calOpenKey;
+			if (typeof saved.upcomingOpen === 'boolean') upcomingOpen = saved.upcomingOpen;
 		}
 	);
+	/** A fresh arrival (no snapshot, no filter or search asked by another page) opens on the chosen period. */
+	function applyOpening() {
+		if (snapshotRestored || uiState.txFilter || uiState.txSearch !== null) return;
+		const last = txOpening === 'last' ? parseLastPeriod(readStored(TX_LAST_PERIOD_KEY)) : null;
+		if (last) [dateFrom, dateTo] = [last.from, last.to];
+		else if (txOpening === 'month') openingPending = true;
+	}
+	applyOpening();
+	$effect(() => {
+		if (!openingPending) return;
+		const month = openingMonth(months, periodKeyOf(todayIso()));
+		if (!month) return;
+		openingPending = false;
+		untrack(() => setMonth(month));
+	});
+	$effect(() => {
+		persistJson(TX_LAST_PERIOD_KEY, { from: dateFrom, to: dateTo });
+	});
 
 	/**
 	 * Selection totals, same convention as the budget (totals.ts): income and spending per category,
@@ -691,24 +1329,92 @@
 		let debit = 0;
 		for (const tx of filtered) {
 			if (!isBudgetFlow(tx) || isExcluded(txKey(tx))) continue;
-			const kind = flowKind(categorize(tx, budgetState.overrides, undefined, getMerchantCategoryMap()));
-			if (kind === 'income') credit += signedAmount(tx);
-			else if (kind === 'expense') debit -= signedAmount(tx);
+			for (const part of partsCounted(tx, categoryFilter)) {
+				const kind = flowKind(categorize(part, budgetState.overrides, undefined, getMerchantCategoryMap()));
+				if (kind === 'income') credit += signedAmount(part);
+				else if (kind === 'expense') debit -= signedAmount(part);
+			}
 		}
 		return { credit: Math.round(credit * 100) / 100, debit: Math.round(debit * 100) / 100 };
 	});
 
 	const filtersActive = $derived(
-		searchInput.trim() !== '' || categoryFilter !== '' || typeFilter !== 'all' || dateFrom !== '' || dateTo !== '' || minAmount !== null || maxAmount !== null || subFilter !== undefined || vacationFilter !== null || internalOnly || tagFilter !== null || accountFilter !== '' || dayFilter !== ''
+		searchInput.trim() !== '' || ruleFilter !== '' || categoryFilter !== '' || typeFilter !== 'all' || dateFrom !== '' || dateTo !== '' || minAmount !== null || maxAmount !== null || subFilter !== undefined || vacationFilter !== null || internalOnly || freshOnly || dupOnly || refundOnly || methodFilter !== '' || tagFilter !== null || accountFilter !== '' || dayFilter !== ''
 	);
 
 	/** Direct category change ('à vérifier' chip). */
 	function onCategoryChangeDirect(tx: Transaction, categoryId: CategoryId) {
+		setCategoryByHand(tx, categoryId);
+	}
+
+	/** Category changed by hand: the learned-rule offer, and the memory « faire pareil » reads. */
+	function setCategoryByHand(tx: Transaction, categoryId: CategoryId) {
+		noteCorrection(tx, catOfTx(tx), categoryId);
 		setOverrideAndPrompt(tx, categoryId);
+	}
+
+	/** « Demander à l'IA » on these operations (computed entries left out, they are edited at their source). */
+	function askAiOn(txs: readonly Transaction[], label: string, order = '') {
+		openTxAi(txs.filter(selectable).map(txKey), label, order);
+	}
+
+	/**
+	 * An order typed in the search box goes to the AI with the operations of the other filters,
+	 * within the period it names (« … de mars … »), newest first.
+	 */
+	function askAiFromSearch(): boolean {
+		if (!aiOrder) return false;
+		const order = orderText(searchInput);
+		const q = parseSearch(order, todayIso(), (id) => getCategory(id).label);
+		const txs = allTxs
+			.filter((tx) => matchesFilters(tx, '') && (!q?.from || tx.booking_date >= q.from) && (!q?.to || tx.booking_date <= q.to))
+			.sort((a, b) => b.booking_date.localeCompare(a.booking_date));
+		rememberSearch(searchInput);
+		searchInput = search = '';
+		askAiOn(txs, `${txs.length} opération${txs.length > 1 ? 's' : ''}${q?.from || q?.to ? ' de la période' : ' listées'}`, order);
+		return true;
+	}
+
+	const aiPreview = $derived(txAiPreview());
+
+	/** What the AI's proposal would change on a row, in a few words. */
+	function aiChangeText(c: TxChange): string {
+		return [
+			c.category ? `${getCategory(c.category.from).label} → ${getCategory(c.category.to).label}` : '',
+			...(c.addTags ?? []).map((t) => `+ ${t}`),
+			...(c.removeTags ?? []).map((t) => `− ${t}`),
+			c.note ? (c.note.to ? `note « ${c.note.to} »` : 'note effacée') : '',
+			c.hidden === true ? 'masquée du budget' : c.hidden === false ? 'réintégrée' : ''
+		]
+			.filter(Boolean)
+			.join(' · ');
+	}
+
+	/** Filters a sidebar view keeps (holiday, internal transfers and purchase days are not pinned). */
+	const currentView = $derived({
+		categoryId: categoryFilter || undefined,
+		subId: subFilter,
+		search: liveText,
+		accountId: accountFilter || undefined,
+		tag: tagFilter ?? undefined,
+		type: typeFilter === 'all' ? undefined : typeFilter,
+		minAmount: minAmount ?? undefined,
+		maxAmount: maxAmount ?? undefined,
+		from: dateFrom,
+		to: dateTo
+	});
+	const pinnable = $derived(canPin(currentView));
+
+	/** Pins the filters on screen in the sidebar (« Mes vues »), with their live total. */
+	function onPinView() {
+		const pinned = pinCurrentView(currentView);
+		if (pinned?.existed) showToast(`Déjà épinglée sous « ${pinned.name} »`);
+		else if (pinned) showSuccess(`Vue « ${pinned.name} » épinglée dans la barre latérale (clic droit dessus pour la renommer)`);
 	}
 
 	function resetFilters() {
 		searchInput = '';
+		ruleFilter = '';
 		categoryFilter = '';
 		typeFilter = 'all';
 		dateFrom = '';
@@ -718,6 +1424,10 @@
 		subFilter = undefined;
 		vacationFilter = null;
 		internalOnly = false;
+		freshOnly = false;
+		methodFilter = '';
+		dupOnly = false;
+		refundOnly = false;
 		tagFilter = null;
 		accountFilter = '';
 		dayFilter = '';
@@ -991,6 +1701,7 @@
 	}
 
 	onMount(() => () => {
+		closeTxAi();
 		endDrag();
 		window.removeEventListener('pointerup', armSwallow);
 	});
@@ -1026,7 +1737,7 @@
 
 	const selectedTxs = $derived(selected.size > 0 ? allTxs.filter((tx) => selected.has(txKey(tx))) : []);
 	/** Counted like the page totals: no pending row, no hidden or internal transfer. */
-	const countedFlow = (tx: Transaction) => isBudgetFlow(tx) && !isExcluded(txKey(tx));
+	const countedFlow = (tx: Transaction) => isBudgetFlow(tx) && !isExcluded(txKey(tx)) && !isPaypalMirror(txKey(tx));
 
 	/** Net of the selection, shown in the bar and updated while sliding. */
 	const selectedTotal = $derived(Math.round(selectedTxs.filter(countedFlow).reduce((sum, tx) => sum + signedAmount(tx), 0) * 100) / 100);
@@ -1054,11 +1765,11 @@
 
 	/** Sorted by date, the rows that open a day on the page (the first row of a page always does). */
 	const dayStarts = $derived(paginated.map((tx, i) => sortKey === 'date' && (i === 0 || dayOf(paginated[i - 1]!) !== dayOf(tx))));
-	const dayNetTitle = (d: { net: number; count: number }) => `${d.count} opérations ce jour, net sans les opérations en cours ni les virements masqués : ${formatEUR(d.net)}`;
+	const dayNetTitle = (d: { net: number; count: number }) => `Net du jour : ${formatEUR(d.net)} — ${d.count} opérations, sans les opérations en cours ni les virements masqués`;
 	/** Share of the filtered spending written in a category header (never a misleading « 0 % »). */
 	const shareLabel = (share: number) => (share < 0.005 ? '< 1 %' : formatPct(share * 100, 0));
 	const catNetTitle = (g: CategoryGroup) =>
-		`Net de la catégorie, compté comme les totaux de la page (remboursements déduits, sans les opérations en cours ni les virements masqués)${g.kind === 'transfer' ? ' ; épargne et transferts restent hors revenus et dépenses' : ''}`;
+		`Net de la catégorie — Remboursements déduits, sans opérations en cours ni virements masqués${g.kind === 'transfer' ? ' ; hors revenus et dépenses' : ''}`;
 
 	/**
 	 * New folded categories of the « Catégorie » sort: their rows leave the list or come back. With a
@@ -1173,7 +1884,7 @@
 	/** Bulk hide from / restore to the budget (same mechanism as the detail panel); withdrawals into the cash wallet stay out. */
 	function bulkExclude(hide: boolean) {
 		void restorePoint(`avant modification groupée : ${selected.size} opération${selected.size > 1 ? 's' : ''} ${hide ? 'masquées' : 'réintégrées'}`);
-		const changed = selectedTxs.map(txKey).filter((k) => !isWalletWithdrawal(k) && isExcluded(k) !== hide);
+		const changed = selectedTxs.map(txKey).filter((k) => !isRuleExcluded(k) && isExcluded(k) !== hide);
 		if (changed.length === 0) {
 			showToast(hide ? 'Déjà masquées du budget' : 'Déjà comptées dans le budget');
 			return;
@@ -1260,6 +1971,18 @@
 		return tx.remittance_information.join(' ').replace(/\s+/g, ' ').trim();
 	}
 
+	/** Unusual occurrence of a fixed charge (anomaly.ts): the gap in words, '' when usual. */
+	function anomalyNote(tx: Transaction): string {
+		const a = anomalyOfTx(tx);
+		return a ? `Montant inhabituel : ${formatEUR(a.amount)} au lieu de ~${formatEUR(a.usual)} d'habitude (${deviationText(a.deviation)})${isAnomalySeen(a) ? ' · vu' : ''}` : '';
+	}
+
+	/** Raw label, then the unusual-amount note when there is one. */
+	function labelTip(tx: Transaction): string {
+		const note = anomalyNote(tx);
+		return note ? `${rawLabel(tx)}\n${note}` : rawLabel(tx);
+	}
+
 	/** Linking an operation to a possession (Patrimoine › Biens): selector open for this key. */
 	let attachOpenKey = $state<string | null>(null);
 	let assetChoice = $state('');
@@ -1281,7 +2004,7 @@
 				name: displayLabel(tx).slice(0, 80) || 'Bien',
 				type: isCar ? 'vehicule' : 'autre',
 				...(isCar ? { vehicle: { kmLog: [] } } : {}),
-				purchaseDate: tx.booking_date || tx.value_date || new Date().toISOString().slice(0, 10),
+				purchaseDate: tx.booking_date || tx.value_date || todayIso(),
 				purchasePrice: Math.max(0, Math.round(-signedAmount(tx) * 100) / 100),
 				linkedTxKeys: [key]
 			});
@@ -1299,6 +2022,10 @@
 		if (isComputedEntry(tx)) return;
 		if (isWalletWithdrawal(key)) {
 			showToast('Retrait vers le porte-monnaie : hors budget, compté dans les soldes');
+			return;
+		}
+		if (shareExclusion(key)) {
+			showToast(shareExclusion(key)!);
 			return;
 		}
 		if (isExcluded(key)) {
@@ -1418,11 +2145,23 @@
 	 */
 	function postImport(
 		txs: Transaction[],
-		meta: { ignored: number; errors: string[]; fileName: string; accounts?: string[]; knownElsewhere?: number }
+		meta: { ignored: number; errors: string[]; fileName: string; accounts?: string[]; knownElsewhere?: number; note?: string },
+		onApply?: (feedback: ImportFeedback) => void
 	) {
-		const maskedTransfers = countExcludedAmong(txs);
+		requestImport({ txs, fileName: meta.fileName, knownElsewhere: meta.knownElsewhere ?? 0, note: meta.note, apply: (refuse) => applyImport(txs, meta, refuse, onApply) });
+	}
+
+	/** Saves a reviewed import (the refused keys left out), then the follow-ups described on postImport. */
+	function applyImport(
+		txs: Transaction[],
+		meta: { ignored: number; errors: string[]; fileName: string; accounts?: string[]; knownElsewhere?: number },
+		refuse: ReadonlySet<string>,
+		onApply?: (feedback: ImportFeedback) => void
+	) {
+		const maskedTransfers = countExcludedAmong(assignDupIndexes(txs).filter((t) => !refuse.has(txKey(t))));
 		void restorePoint(`avant import ${meta.fileName} : ${txs.length} opération${txs.length > 1 ? 's' : ''}`);
-		addImported(txs, { ...meta, maskedTransfers });
+		const feedback = addImported(txs, { ...meta, maskedTransfers }, refuse);
+		onApply?.(feedback);
 		syncLoans();
 		reviewTransfers();
 		const src = txs[0]?.source;
@@ -1431,6 +2170,7 @@
 		else if (src === 'natixis-csv') recordImport('natixis', meta.fileName, last || undefined);
 		else if (src === 'krak-pdf') recordImport('krak', meta.fileName, last ? last.slice(0, 7) : undefined);
 		else if (src === 'kraken-csv') recordImport('kraken-csv', meta.fileName, last || undefined);
+		else if (src === 'bank-api') recordImport('banque', meta.fileName, last || undefined);
 	}
 
 	/**
@@ -1510,14 +2250,10 @@
 		mapper = null;
 		if (!current) return;
 		savePreset(signature, preset);
-		if (current.txSource === 'cm-csv') registerCsvAccount(current.account);
-		registerAccounts(result.accounts);
 		const accountIds = [...new Set(result.transactions.map((t) => t.account ?? current.account))];
-		postImport(result.transactions, {
-			ignored: result.ignored,
-			errors: result.errors,
-			fileName: current.fileName,
-			accounts: accountIds.map((id) => accountLabel(id))
+		postImport(result.transactions, { ignored: result.ignored, errors: result.errors, fileName: current.fileName, accounts: accountIds.map((id) => accountLabel(id)) }, () => {
+			if (current.txSource === 'cm-csv') registerCsvAccount(current.account);
+			registerAccounts(result.accounts);
 		});
 	}
 
@@ -1554,23 +2290,22 @@
 	 * Mutuel gets its 'last operation' reminder refreshed by the statement.
 	 */
 	function importStatement(result: StatementResult, fileName: string) {
-		registerAccounts(result.accounts);
-		const { kept, skipped } = skipKnownMovements(getTransactions(), result.transactions);
 		const accountIds = [...new Set(result.transactions.map((t) => t.account ?? 'cm'))];
-		const fromCm = accountIds.some((id) => getTransactions().some((t) => t.account === id && (t.source === 'cm-csv' || t.source === 'cm-xlsx')));
-		postImport(kept, {
-			ignored: result.ignored,
-			errors: result.errors,
-			fileName,
-			accounts: accountIds.map((id) => accountLabel(id)),
-			knownElsewhere: skipped
-		});
-		const last = result.transactions.reduce((m, t) => (t.booking_date > m ? t.booking_date : m), '');
-		if (result.transactions.length > 0) recordImport(fromCm ? 'cm' : 'releves', fileName, last || undefined);
-		if (skipped > 0) {
-			const s = skipped > 1 ? 's' : '';
-			showToast(`${STATEMENT_LABELS[result.format]} : ${skipped} opération${s} déjà présente${s} via un autre export (même compte, date et montant), non ajoutée${s}`);
-		}
+		postImport(
+			result.transactions,
+			{ ignored: result.ignored, errors: result.errors, fileName, accounts: accountIds.map((id) => accountLabel(id)) },
+			(feedback) => {
+				registerAccounts(result.accounts);
+				const fromCm = accountIds.some((id) => getTransactions().some((t) => t.account === id && (t.source === 'cm-csv' || t.source === 'cm-xlsx')));
+				const last = result.transactions.reduce((m, t) => (t.booking_date > m ? t.booking_date : m), '');
+				if (result.transactions.length > 0) recordImport(fromCm ? 'cm' : 'releves', fileName, last || undefined);
+				const skipped = feedback.knownElsewhere ?? 0;
+				if (skipped > 0) {
+					const s = skipped > 1 ? 's' : '';
+					showToast(`${STATEMENT_LABELS[result.format]} : ${skipped} opération${s} déjà présente${s} via un autre export (même compte, date et montant), non ajoutée${s}`);
+				}
+			}
+		);
 	}
 
 	/**
@@ -1601,16 +2336,14 @@
 					return;
 				}
 				const result = await parseCreditMutuelXlsx(file);
-				registerAccounts(datedAccounts(result.accounts, result.transactions));
 				if (result.sheetsSkipped > 0)
 					result.errors.push(`${result.sheetsSkipped} feuille${result.sheetsSkipped > 1 ? 's' : ''} sans en-tête reconnu, ignorée${result.sheetsSkipped > 1 ? 's' : ''}`);
 				const accountIds = [...new Set(result.transactions.map((t) => t.account ?? 'cm'))];
-				postImport(result.transactions, {
-					ignored: result.ignored,
-					errors: result.errors,
-					fileName: file.name,
-					accounts: accountIds.map((id) => accountLabel(id))
-				});
+				postImport(
+					result.transactions,
+					{ ignored: result.ignored, errors: result.errors, fileName: file.name, accounts: accountIds.map((id) => accountLabel(id)) },
+					() => registerAccounts(datedAccounts(result.accounts, result.transactions))
+				);
 				return;
 			}
 
@@ -1640,22 +2373,33 @@
 				return;
 			}
 
+			if (!format && !remap && matchesKrakActivitiesHeader(headerFields)) {
+				lastFile = file;
+				const r = parseKrakActivitiesCsv(text);
+				postImport(
+					r.transactions,
+					{ ignored: r.stats.cashback + r.stats.other, errors: r.errors, fileName: file.name, accounts: r.transactions.length > 0 ? ['Carte Krak'] : [], note: krakLeftOut(r.activities) },
+					() => {
+						if (r.month) saveKrakMonth(r.month, { ...r.totals, payments: r.stats.payments });
+						if (r.transactions.length > 0) registerAccounts([{ id: KRAK_ACCOUNT_ID, label: 'Carte Krak', last4: 'KRAK', kind: 'crypto' }]);
+					}
+				);
+				return;
+			}
+
 			if (!format && matchesKrakenLedgerHeader(headerFields)) {
 				lastFile = file;
 				const result = parseKrakenLedgerText(text);
-				const fresh = mergeKrakenLedger(result.entries);
-				const internalKeys = result.entries.filter(isInternalKrakenMovement).map(entryToTransaction).filter((t): t is Transaction => t !== null).map(txKey);
-				if (internalKeys.length > 0) excludeKeys(internalKeys);
-				postImport(result.transactions, {
-					ignored: result.ignored,
-					errors: result.errors,
-					fileName: file.name,
-					accounts: result.transactions.length > 0 ? ['Kraken'] : []
-				});
-				if (fresh > 0)
-					showToast(
-						`Ledger Kraken : ${fresh} ligne${fresh > 1 ? 's' : ''} intégrée${fresh > 1 ? 's' : ''} (soldes et cashback sur la page Patrimoine)`
-					);
+				postImport(
+					result.transactions,
+					{ ignored: result.ignored, errors: result.errors, fileName: file.name, accounts: result.transactions.length > 0 ? ['Kraken'] : [] },
+					() => {
+						const fresh = mergeKrakenLedger(result.entries);
+						const internalKeys = result.entries.filter(isInternalKrakenMovement).map(entryToTransaction).filter((t): t is Transaction => t !== null).map(txKey);
+						if (internalKeys.length > 0) excludeKeys(internalKeys);
+						if (fresh > 0) showToast(`Ledger Kraken : ${fresh} ligne${fresh > 1 ? 's' : ''} intégrée${fresh > 1 ? 's' : ''} (soldes et cashback sur la page Patrimoine)`);
+					}
+				);
 				return;
 			}
 
@@ -1674,15 +2418,15 @@
 					return;
 				}
 				lastFile = file;
-				registerCsvAccount(account);
 				const result = parseCreditMutuelText(text, account);
-				registerAccounts(result.accounts);
-				postImport(result.transactions, {
-					ignored: result.ignored,
-					errors: result.errors,
-					fileName: file.name,
-					accounts: [...new Set(result.transactions.map((t) => t.account ?? account))].map((id) => accountLabel(id))
-				});
+				postImport(
+					result.transactions,
+					{ ignored: result.ignored, errors: result.errors, fileName: file.name, accounts: [...new Set(result.transactions.map((t) => t.account ?? account))].map((id) => accountLabel(id)) },
+					() => {
+						registerCsvAccount(account);
+						registerAccounts(result.accounts);
+					}
+				);
 				return;
 			}
 
@@ -1692,13 +2436,9 @@
 				const account = accountFromFileName(file.name);
 				const alt = parseCreditMutuelText(text, account);
 				if (alt.transactions.length > 0) {
-					registerCsvAccount(account);
-					registerAccounts(alt.accounts);
-					postImport(alt.transactions, {
-						ignored: alt.ignored,
-						errors: alt.errors,
-						fileName: file.name,
-						accounts: [accountLabel(account)]
+					postImport(alt.transactions, { ignored: alt.ignored, errors: alt.errors, fileName: file.name, accounts: [accountLabel(account)] }, () => {
+						registerCsvAccount(account);
+						registerAccounts(alt.accounts);
 					});
 				} else {
 					openMapperCsv(file.name, buffer, account);
@@ -1733,6 +2473,7 @@
 			const errors: string[] = [];
 			let ignored = 0;
 			let statements = 0;
+			const months: (() => void)[] = [];
 			for (const f of files) {
 				const r = await parseKrakStatementPdf(await f.arrayBuffer());
 				if ('error' in r) {
@@ -1740,18 +2481,19 @@
 					continue;
 				}
 				statements++;
-				if (r.month) saveKrakMonth(r.month, { ...r.totals, payments: r.stats.payments });
+				if (r.month) { const month = r.month; months.push(() => saveKrakMonth(month, { ...r.totals, payments: r.stats.payments })); }
 				txs.push(...r.transactions);
 				ignored += r.stats.cashback + r.stats.other;
 				errors.push(...r.errors.map((e) => `${f.name} : ${e}`));
 			}
-			if (statements > 0) registerAccounts([{ id: KRAK_ACCOUNT_ID, label: 'Carte Krak', last4: 'KRAK', kind: 'crypto' }]);
-			postImport(txs, {
-				ignored,
-				errors,
-				fileName: files.length === 1 ? files[0]!.name : `${statements} relevé${statements > 1 ? 's' : ''} Kraken`,
-				accounts: statements > 0 ? ['Carte Krak'] : []
-			});
+			postImport(
+				txs,
+				{ ignored, errors, fileName: files.length === 1 ? files[0]!.name : `${statements} relevé${statements > 1 ? 's' : ''} Kraken`, accounts: statements > 0 ? ['Carte Krak'] : [] },
+				() => {
+					for (const save of months) save();
+					if (statements > 0) registerAccounts([{ id: KRAK_ACCOUNT_ID, label: 'Carte Krak', last4: 'KRAK', kind: 'crypto' }]);
+				}
+			);
 		} finally {
 			importing = false;
 		}
@@ -1763,6 +2505,35 @@
 		if (!pendingFiles) return;
 		uiState.importsEnAttente = null;
 		void importAny(pendingFiles);
+	});
+
+	// Bank connection (#306): operations read from the bank go through the usual import; the sync day is saved once applied
+	$effect(() => {
+		const p = bankState.pending;
+		if (!p) return;
+		bankState.pending = null;
+		if (!p.txs.length) {
+			commitBankSync(p.mark);
+			if (p.failed.length) showToast(`Banque non lue : ${p.failed.join(' · ')}`);
+			else showSuccess(`${p.fileName} : rien de nouveau`);
+			return;
+		}
+		postImport(p.txs, { ignored: p.ignored, errors: [], fileName: p.fileName, accounts: p.accounts }, () => commitBankSync(p.mark));
+	});
+
+	onMount(() => {
+		const params = new URLSearchParams(window.location.search);
+		const back = params.get('banque');
+		if (back) {
+			params.delete('banque');
+			const q = params.toString();
+			history.replaceState(history.state, '', `${window.location.pathname}${q ? `?${q}` : ''}`);
+			if (back === 'ok') showSuccess('Banque connectée : lecture des opérations…');
+			else showToast(back === 'refus' ? 'Connexion à la banque annulée.' : 'Connexion à la banque impossible : relance-la depuis Imports.');
+		}
+		void loadBankStatus().then(() => {
+			if (back === 'ok' || dueForAutoSync()) void syncBank();
+		});
 	});
 
 	// 'Corriger les colonnes d'un CSV…' requested from the Imports panel
@@ -1793,13 +2564,26 @@
 		dateTo = f.to ?? '';
 		minAmount = f.minAmount ?? null;
 		maxAmount = f.maxAmount ?? null;
-		typeFilter = 'all';
+		typeFilter = f.type ?? 'all';
 		searchInput = f.search ?? '';
-		tagFilter = null;
-		accountFilter = '';
+		tagFilter = f.tag ?? null;
+		accountFilter = f.accountId ?? '';
 		dayFilter = '';
 		dayTo = '';
 		view = 'liste';
+		const target = f.openKey ? allTxs.find((tx) => txKey(tx) === f.openKey) : undefined;
+		if (target) openInList(target);
+	});
+
+	// Operations of a learned rule, asked from the rules panel: the other filters are dropped so all of them show
+	$effect(() => {
+		const k = uiState.txRule;
+		if (k === null) return;
+		uiState.txRule = null;
+		untrack(() => {
+			resetFilters();
+			ruleFilter = k;
+		});
 	});
 
 	// Search prefilled from the palette (Transactions results)
@@ -1828,7 +2612,7 @@
 
 	/** Sets the override and discreetly offers a learned rule (once per keyword). */
 	function onCategoryChange(tx: Transaction, event: Event) {
-		setOverrideAndPrompt(tx, (event.target as HTMLSelectElement).value as CategoryId);
+		setCategoryByHand(tx, (event.target as HTMLSelectElement).value as CategoryId);
 	}
 
 	/** Displayed origin of an operation (detail panel): one entry per source. */
@@ -1836,6 +2620,7 @@
 		demo: 'Démo',
 		'cm-csv': 'CSV Crédit Mutuel',
 		'cm-xlsx': 'XLSX Crédit Mutuel',
+		'bank-api': 'Banque connectée',
 		'natixis-csv': 'CSV Natixis',
 		kraken: 'Kraken',
 		'kraken-csv': 'Ledger Kraken (CSV)',
@@ -1853,8 +2638,9 @@
 	 * register label + account type in title/aria.
 	 */
 	function accountBadge(tx: Transaction): { label: string; title: string } | null {
-		if (tx.source === 'portage') return { label: 'Portage', title: 'Écriture calculée depuis tes documents de portage : comptée dans le budget, jamais dans les soldes (onglet Portage)' };
-		if (tx.source === 'cash') return { label: 'Liquide', title: `${tx.credit_debit_indicator === 'CRDT' ? 'Reçu en liquide, ajouté au porte-monnaie' : tx.remittance_information[0] === WRITE_OFF_LABEL ? 'Reste du porte-monnaie jamais détaillé' : 'Payé en liquide, sorti du porte-monnaie'} : compté dans le budget, jamais dans les soldes` };
+		if (isShareLine(tx)) return { label: 'Ardoise', title: 'Écriture calculée de l’ardoise (dépense pour quelqu’un) — Comptée dans le budget, jamais dans les soldes' };
+		if (tx.source === 'portage') return { label: 'Portage', title: 'Écriture calculée du portage — Comptée dans le budget, jamais dans les soldes' };
+		if (tx.source === 'cash') return { label: 'Liquide', title: `${tx.credit_debit_indicator === 'CRDT' ? 'Reçu en liquide, ajouté au porte-monnaie' : tx.remittance_information[0] === WRITE_OFF_LABEL ? 'Reste du porte-monnaie jamais détaillé' : 'Payé en liquide, sorti du porte-monnaie'} — Compté dans le budget, jamais dans les soldes` };
 		const account =
 			tx.account ??
 			(tx.source === 'cm-csv' || tx.source === 'cm-xlsx'
@@ -1994,10 +2780,37 @@
 
 	/** Badge of an operation left out of the budget: withdrawal into the cash wallet, internal transfer or hidden by the user. */
 	function excludedBadge(key: string): { label: string; title: string } {
-		if (isWalletWithdrawal(key)) return { label: 'Porte-monnaie', title: 'Retrait vers le porte-monnaie : hors budget (les dépenses en liquide comptent à sa place), compté dans les soldes' };
+		if (isWalletWithdrawal(key)) return { label: 'Porte-monnaie', title: 'Retrait vers le porte-monnaie — Hors budget, compté dans les soldes ; les dépenses en liquide comptent à sa place' };
+		const share = shareExclusion(key);
+		if (share) return { label: 'Ardoise', title: `${share} — hors budget` };
 		return isInternal(key)
 			? { label: 'Virement interne', title: 'Virement entre vos comptes — exclu des totaux du budget, compté dans les soldes' }
 			: { label: 'Hors budget', title: 'Opération exceptionnelle masquée du budget — comptée dans les soldes' };
+	}
+
+	/** Opens the rules panel, with a rule brought into view. */
+	function openRules(keyword = '') {
+		uiState.rulesFocus = keyword;
+		uiState.rulesPanelOpen = true;
+	}
+
+	/** « ⋯ » menu beside Importer: the rare actions on the data (rules, columns, deletions, reset). */
+	function openDataMenu(e: MouseEvent) {
+		const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+		const imported = txState.imported.length;
+		const deleted = deletedCount();
+		openContextMenu(
+			[
+				{ label: `Règles apprises (${rulesState.rules.length})…`, onSelect: () => openRules() },
+				{ label: 'Corriger les colonnes d’un CSV…', onSelect: () => void openRemapper() },
+				{ separator: true },
+				deleted > 0 && { label: `Restaurer les opérations supprimées (${deleted})`, onSelect: onRestoreDeleted },
+				imported > 0 && { label: `Réinitialiser les données (${imported} importée${imported > 1 ? 's' : ''})…`, danger: true, onSelect: onResetImported }
+			],
+			r.right,
+			r.bottom + 4,
+			e.detail === 0
+		);
 	}
 
 	/** Makes deleted operations importable again (clears the tombstones). */
@@ -2013,6 +2826,7 @@
 	function toggleDetail(tx: Transaction) {
 		const key = txKey(tx);
 		expandedKey = expandedKey === key ? null : key;
+		if (shareUi.key && shareUi.key !== expandedKey) shareUi.key = null;
 	}
 
 	/**
@@ -2022,6 +2836,91 @@
 	 */
 	let cursor = $state(-1);
 	let noteDraft = $state('');
+
+	/** Wide screen, Liste: the detail opens in a side panel and the list stays still (#354). */
+	let wideScreen = $state(typeof window !== 'undefined' && window.matchMedia('(min-width: 1024px)').matches);
+	onMount(() => {
+		const mq = window.matchMedia('(min-width: 1024px)');
+		const sync = () => (wideScreen = mq.matches);
+		mq.addEventListener('change', sync);
+		return () => mq.removeEventListener('change', sync);
+	});
+		const panelMode = $derived(wideScreen && view === 'liste' && !merchantMode);
+	let panelDetails = $state(false);
+	/** The panel slides in and out; the list follows at the same pace (see `.tx-panel-page` in the styles). */
+	const PANEL_IN_MS = 220;
+	const PANEL_OUT_MS = 170;
+	/** Header folded (#362): the month strip went under the sticky search bar. Nothing moves in the page, it just scrolled away. */
+	let foldMark = $state<HTMLElement | null>(null);
+	let searchHeight = $state(0);
+	$effect(() => {
+		if (!foldMark) return;
+		const io = new IntersectionObserver(([e]) => (headFolded = !e.isIntersecting && e.boundingClientRect.top < 200), { rootMargin: '-130px 0px 0px 0px' });
+		io.observe(foldMark);
+		return () => io.disconnect();
+	});
+	const stripShown = $derived(view !== 'calendrier' && view !== 'changes' && monthStrip.length > 1);
+	const stripPeak = $derived(Math.max(1, ...monthStrip.map((b) => b.total)));
+const panelTx = $derived(panelMode && expandedKey ? (paginated.find((t) => txKey(t) === expandedKey) ?? allTxs.find((t) => txKey(t) === expandedKey)) : undefined);
+	$effect(() => {
+		document.body.classList.toggle('tx-panel-open', !!panelTx);
+		return () => document.body.classList.remove('tx-panel-open');
+	});
+	/** The list makes and gives back room at the pace of the panel, on this page only. */
+	$effect(() => {
+		document.body.classList.add('tx-panel-page');
+		return () => document.body.classList.remove('tx-panel-page');
+	});
+	/** Counts the operations shown in the panel, so its content settles in softly on each change. */
+	let panelSwap = $state(0);
+	$effect(() => {
+		void expandedKey;
+		panelSwap = untrack(() => panelSwap) + 1;
+	});
+	$effect(() => {
+		const key = expandedKey;
+		if (!panelMode || !key) return;
+		untrack(() => {
+			const i = paginated.findIndex((t) => txKey(t) === key);
+			if (i >= 0 && i !== cursor) cursor = i;
+		});
+	});
+	$effect(() => {
+		const c = cursor;
+		if (!panelMode) return;
+		untrack(() => {
+			const t = paginated[c];
+			if (expandedKey && t && txKey(t) !== expandedKey) expandedKey = txKey(t);
+		});
+	});
+
+	/** What fits this operation (#356): a few actions picked from what it is. */
+	function smartActions(tx: Transaction): { label: string; title?: string; danger?: boolean; run: () => void }[] {
+		const out: { label: string; title?: string; danger?: boolean; run: () => void }[] = [];
+		const key = txKey(tx);
+		const amount = signedAmount(tx);
+		const rec = recurringOf(tx, fixedIndex);
+		if (rec) {
+			out.push({ label: `Prochain vers le ${formatDateShort(rec.nextDate)} · Échéancier`, title: 'Voir ce prélèvement parmi les échéances à venir', run: () => navigate('/echeancier') });
+			if (rec.priceStep) out.push({ label: `Prix ${formatEUR(rec.priceStep.from)} → ${formatEUR(rec.priceStep.to)}`, title: 'Toutes ses opérations, pour voir quand le prix a changé', run: () => filterMerchant(tx) });
+		}
+		const amazon = amazonMatchFor(tx);
+		if (amazon && amazon.items.length > 1 && !isComputedEntry(tx)) out.push({ label: splitOf(tx) ? 'Revoir la division par article' : 'Diviser par article', run: () => openSplit(tx) });
+		const twin = duplicateOf(tx);
+		if (twin) {
+			out.push({ label: 'Pas un doublon', title: `Même montant chez le même commerçant le ${formatDateShort(twin.booking_date)} : c’est normal`, run: () => dismissDuplicate(tx, twin) });
+			out.push({ label: 'Supprimer ce doublon', danger: true, run: () => onDeleteTx(tx) });
+		}
+		const funding = paypalFundingOf(tx);
+		if (funding) out.push({ label: 'Voir la ligne de la banque', title: 'Cet achat est déjà compté par le débit de la banque', run: () => (searchInput = search = merchantSearchQuery(funding)) });
+		if (amount < 0 && catOfTx(tx) === 'autre' && !isComputedEntry(tx)) out.push({ label: 'Classer : voir les semblables', title: 'Les achats du même genre, pour les classer ensemble', run: () => findSimilar(tx) });
+		if (amount <= -300 && !rec && !isComputedEntry(tx) && !isExcluded(key) && flowKind(catOfTx(tx)) === 'expense') {
+			out.push({ label: 'Dépense exceptionnelle : masquer du budget', title: 'Elle reste dans les soldes', run: () => toggleInternal(tx) });
+			if (!assetOfTx(key)) out.push({ label: 'Rattacher à un bien', run: () => openAttach(tx) });
+		}
+		if (amount < 0 && !out.some((a) => a.label.includes('semblables'))) out.push({ label: 'Trouver les semblables', run: () => findSimilar(tx) });
+		return out.slice(0, 4);
+	}
 	/** A Shift+click range or a slide never spans two pages. */
 	$effect(() => {
 		void page;
@@ -2085,24 +2984,33 @@
 			exitSelect();
 			return;
 		}
+		if (e.key === 'Escape' && panelTx) {
+			expandedKey = null;
+			return;
+		}
 		if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable) return;
 		if (e.key === 'Enter' && (t.closest('button, a') || (e.defaultPrevented && t.dataset.rowIndex === String(cursor)))) return;
 		if (e.metaKey || e.ctrlKey || e.altKey) return;
 		if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && e.defaultPrevented) return;
+		const step = monthStep(e);
+		if (view === 'changes') {
+			if (step && changesView?.step(step)) e.preventDefault();
+			return;
+		}
 		if (view === 'calendrier') {
 			if (e.key === 'Escape' && calPanel) {
 				e.preventDefault();
 				closeDays();
 				return;
 			}
-			if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+			if (step) {
 				e.preventDefault();
-				shiftCalMonth(e.key === 'ArrowLeft' ? -1 : 1);
+				shiftCalMonth(step);
 			}
 			return;
 		}
-		if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && monthKeys && !e.shiftKey) {
-			if (stepPeriod(e.key === 'ArrowLeft' ? -1 : 1)) e.preventDefault();
+		if (step && monthKeys) {
+			if (stepPeriod(step)) e.preventDefault();
 			return;
 		}
 		if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
@@ -2192,7 +3100,7 @@
 	 */
 	function categorySetter(tx: Transaction): ((id: CategoryId) => void) | null {
 		if (tx.source === 'portage') return null;
-		if (tx.source !== 'cash') return (id) => setOverrideAndPrompt(tx, id);
+		if (tx.source !== 'cash') return (id) => setCategoryByHand(tx, id);
 		return cashCategoryEditable(tx) ? (id) => setCashCategory(tx, id) : null;
 	}
 
@@ -2210,6 +3118,11 @@
 		const hidden = many ? selectedTxs.filter((t) => isExcluded(txKey(t))) : [];
 		return [
 			{ label: expandedKey === key ? 'Fermer le détail' : 'Ouvrir le détail', hint: 'Entrée', onSelect: () => toggleDetail(tx) },
+			canAskTxAi() &&
+				selectable(tx) && {
+					label: many ? `Demander à l’IA sur les ${selected.size}…` : 'Demander à l’IA…',
+					onSelect: () => (many ? askAiOn(selectedTxs, `${selected.size} opérations sélectionnées`) : askAiOn([tx], displayLabel(tx)))
+				},
 			many
 				? { label: `Catégorie des ${selected.size} sélectionnées`, items: CATEGORIES.map((c) => ({ label: c.label, category: c.id, onSelect: () => bulkCategory(c.id) })) }
 				: setCategory && { label: 'Catégorie', items: CATEGORIES.map((c) => ({ label: c.label, category: c.id, disabled: c.id === catId, onSelect: () => setCategory(c.id) })) },
@@ -2218,13 +3131,50 @@
 					? { label: 'Retirer le filtre marchand', onSelect: () => (searchInput = search = '') }
 					: { label: 'Filtrer sur ce marchand', onSelect: () => filterMerchant(tx) }),
 			categoryFilterEntry(catId),
+			!many && ruleEntry(tx),
+			!many && signedAmount(tx) < 0 && shareable(tx) && shareEntry(key),
+			!many && signedAmount(tx) < 0 && !tx.source?.match(/^(portage|cash)$/) && !isComputedEntry(tx) && isModuleActive('portage') && isLuccaConnected() && { label: 'Note de frais Lucca…', onSelect: () => openLuccaDraft(tx) },
 			selectable(tx) && { label: selected.has(key) ? 'Désélectionner' : 'Sélectionner', hint: 'X', onSelect: () => toggleSelected(tx, index) },
 			many && selected.size > hidden.length && { label: 'Masquer la sélection du budget', onSelect: () => bulkExclude(true) },
-			many && hidden.some((t) => !isWalletWithdrawal(txKey(t))) && { label: 'Réintégrer la sélection au budget', onSelect: () => bulkExclude(false) },
-			!many && !isComputedEntry(tx) && !isWalletWithdrawal(key) && { label: isExcluded(key) ? 'Réintégrer au budget' : 'Masquer du budget', hint: 'M', onSelect: () => toggleInternal(tx) },
+			many && hidden.some((t) => !isRuleExcluded(txKey(t))) && { label: 'Réintégrer la sélection au budget', onSelect: () => bulkExclude(false) },
+			!many && !isComputedEntry(tx) && !isRuleExcluded(key) && { label: isExcluded(key) ? 'Réintégrer au budget' : 'Masquer du budget', hint: 'M', onSelect: () => toggleInternal(tx) },
+			!many && !isComputedEntry(tx) && !isPending(tx) && { label: splitOf(tx) ? 'Modifier la division…' : 'Diviser…', onSelect: () => openSplit(tx) },
+			!many && { label: isPrivateTx(tx) ? 'Afficher à l’écran' : 'Masquer à l’écran', onSelect: () => togglePrivate(tx) },
+			!many && signedAmount(tx) < 0 && { label: 'Trouver les semblables', onSelect: () => findSimilar(tx) },
 			SEPARATOR,
 			!many && tx.source !== 'portage' && { label: 'Supprimer', danger: true, onSelect: () => (tx.source === 'cash' ? onDeleteCash(tx) : onDeleteTx(tx)) }
 		];
+	}
+
+	/**
+	 * « Pour qui ? » in the row menu: the person it is already for, else one entry per person
+	 * already named (the form opens with the name filled in) and « quelqu’un d’autre ».
+	 */
+	function shareEntry(key: string) {
+		const open = (person?: string) => {
+			expandedKey = key;
+			shareUi.person = person;
+			shareUi.key = key;
+		};
+		const current = refundOf(key);
+		if (current?.claim.source === 'personne') return { label: `Pour ${current.claim.who}…`, onSelect: () => open() };
+		const people = knownPeople().slice(0, 6);
+		if (!people.length) return { label: 'Pour qui ?…', onSelect: () => open() };
+		return { label: 'Pour qui ?', items: [...people.map((p) => ({ label: `Pour ${p}…`, onSelect: () => open(p) })), { label: 'Quelqu’un d’autre…', onSelect: () => open() }] };
+	}
+
+	/** Can a spend be for someone (« Pour qui ? »): bank operations, cash spends (not the write-off), typed voucher spends. */
+	function shareable(tx: Transaction): boolean {
+		if (tx.source === 'portage') return !!tx.remittance_information[0]?.startsWith('Payé en ');
+		if (tx.source === 'cash') return tx.remittance_information[0] !== WRITE_OFF_LABEL;
+		return !isComputedEntry(tx);
+	}
+
+	/** « Voir la règle » when a learned rule categorises the operation (no manual choice). */
+	function ruleEntry(tx: Transaction): MenuAction | false {
+		if (budgetState.overrides[txKey(tx)]) return false;
+		const r = ruleFor(tx, rulesState.rules);
+		return !!r && { label: `Voir la règle « ${merchantLabel([r.keyword])} »`, onSelect: () => openRules(r.keyword) };
 	}
 
 	/** Right-click entries of a category header (category mode); the list adds the grouping, « Tout déplier / replier » and the months. */
@@ -2250,7 +3200,13 @@
 			byCategory && groups.some((g) => foldedCats.has(g.id)) && { label: 'Tout déplier', onSelect: unfoldAll },
 			byCategory && groups.some((g) => !foldedCats.has(g.id)) && { label: 'Tout replier', onSelect: foldAll },
 			byCategory && !vacationFilter && { label: 'Mois précédent', hint: '←', disabled: !prevMonth, onSelect: () => stepPeriod(-1) },
-			byCategory && !vacationFilter && { label: 'Mois suivant', hint: '→', disabled: !nextMonth, onSelect: () => stepPeriod(1) }
+			byCategory && !vacationFilter && { label: 'Mois suivant', hint: '→', disabled: !nextMonth, onSelect: () => stepPeriod(1) },
+			pinnable && { label: 'Épingler cette vue dans la barre', onSelect: onPinView },
+			canAskTxAi() &&
+				selectableListed.length > 0 && {
+					label: `Demander à l’IA sur les ${selectableListed.length} listées…`,
+					onSelect: () => askAiOn(selectableListed, `${selectableListed.length} opération${selectableListed.length > 1 ? 's' : ''} listée${selectableListed.length > 1 ? 's' : ''}`)
+				}
 		];
 	}
 
@@ -2260,6 +3216,10 @@
 		return sortDir === 'desc' ? ' ▼' : ' ▲';
 	}
 </script>
+
+{#snippet labelText(tx: Transaction)}
+	{#each highlightParts(shownLabel(tx), searchHighlight) as part, i (i)}{#if part.hit}<mark class="search-hit">{part.text}</mark>{:else}{part.text}{/if}{/each}
+{/snippet}
 
 {#if txState.loadError}
 	<div class="card p-6 text-sm" style="color: var(--amber);">
@@ -2280,43 +3240,19 @@
 	</div>
 {:else}
 	<!-- Header: title, counter, filtered totals -->
-	<header class="mb-3 flex flex-wrap items-end justify-between gap-4">
-		<div>
-			<PageTitle title="Transactions" />
-			<p class="meta-xs mt-1">
-				<span class="tabular">{filtered.length}</span> affichée{filtered.length > 1 ? 's' : ''} / {allTxs.length}
-				au total · revenus <span class="tabular" style="color: var(--accent);">{formatEUR(totals.credit)}</span>
-				· dépenses <span class="tabular">{formatEUR(totals.debit)}</span>{#if filtersActive}&nbsp;(sélection){/if}
-				<span class="text-secondary" title="Même calcul que le Budget : remboursements déduits ; virements masqués, épargne, Kraken/Natixis et opérations en cours exclus">ⓘ</span>
-			</p>
-		</div>
-		{#if deletedCount() > 0 || txState.imported.length > 0}
-			<div class="flex flex-wrap items-center gap-x-4 gap-y-1">
-				{#if deletedCount() > 0}
-					<button
-						type="button"
-						class="cursor-pointer text-xs font-medium transition-colors hover:underline"
-						style="color: var(--accent);"
-						title="Les opérations que vous avez supprimées redeviennent importables"
-						onclick={onRestoreDeleted}
-					>
-						Restaurer les opérations supprimées ({deletedCount()})
-					</button>
-				{/if}
-				{#if txState.imported.length > 0}
-					<button
-						type="button"
-						class="cursor-pointer text-xs font-medium transition-colors hover:underline"
-						style="color: var(--amber);"
-						title="Supprime les {txState.imported.length} transactions importées"
-						onclick={onResetImported}
-					>
-						Réinitialiser les données ({txState.imported.length} importée{txState.imported.length > 1 ? 's' : ''})
-					</button>
-				{/if}
-			</div>
-		{/if}
-	</header>
+	<PageHeader
+		title="Transactions"
+		sentence={listCaption({ shown: filtered.length, total: allTxs.length, credit: totals.credit, debit: totals.debit, filtered: filtersActive })}
+		sentenceTitle="Même calcul que le Budget — Remboursements déduits ; sans virements masqués, épargne, Kraken, Natixis ni en-cours"
+		class="tx-head mb-2"
+	>
+		{#snippet tools()}
+			{#if stripShown}<div class="head-strip">{@render periodStrip(true)}</div>{/if}
+		{/snippet}
+		{#snippet summary()}
+			<Caption text={listCaption({ shown: filtered.length, total: allTxs.length, credit: totals.credit, debit: totals.debit, filtered: filtersActive })} />
+		{/snippet}
+	</PageHeader>
 
 	<!-- Hidden file input (CSV/XLSX import, formats detected automatically) -->
 	<input
@@ -2330,13 +3266,10 @@
 		}}
 	/>
 
-	<!-- Learned categorisation rules (collapsible panel) -->
-	<RulesCard />
 
 	<!-- Import feedback -->
-	{#if importsLine.length > 0 || reminders.length > 0}
+	{#if reminders.length > 0}
 		<p class="meta-xs mb-3 flex flex-wrap items-center gap-x-3 gap-y-1">
-			{#if importsLine.length > 0}<span>Derniers imports : {importsLine.join(' · ')}</span>{/if}
 			{#each reminders as r (r.source)}
 				<span class="chip chip-amber">{r.text}</span>
 			{/each}
@@ -2356,6 +3289,7 @@
 						· {fb.duplicates} doublon{fb.duplicates > 1 ? 's' : ''} ignoré{fb.duplicates > 1 ? 's' : ''}
 						{#if fb.enriched > 0}· {fb.enriched} enrichie{fb.enriched > 1 ? 's' : ''} des catégories banque{/if}
 						{#if fb.ignored > 0}· {fb.ignored} ligne{fb.ignored > 1 ? 's' : ''} illisible{fb.ignored > 1 ? 's' : ''}{/if}
+						{#if fb.refused}· {fb.refused} refusée{fb.refused > 1 ? 's' : ''}{/if}
 						<span class="meta-xs">— {fb.fileName}</span>
 					</p>
 					{#if fb.accounts.length > 0}
@@ -2420,59 +3354,113 @@
 	{/if}
 
 	<!-- Single bar: search + filters on the left, imports on the right -->
-	<section class="card hero-in-2 mb-3 flex flex-wrap items-center gap-2 p-3">
-		<div class="relative min-w-44 flex-1">
-			<svg
-				class="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-secondary"
-				width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"
-			>
-				<circle cx="11" cy="11" r="7" />
-				<path d="m20 20-3.5-3.5" />
-			</svg>
-			<input
-				type="search"
-				placeholder="Rechercher (libellé, note, tags)…"
-				class="input-surface w-full !pl-8"
-				bind:value={searchInput}
-			/>
+	<section class="tx-search card hero-in-2 mb-2 flex flex-wrap items-center gap-2 p-3" bind:offsetHeight={searchHeight}>
+		<div class="relative min-w-48 flex-1">
+			<!-- One field (#338): the filters as chips, the search, its syntax; suggestions below while typing (#339) -->
+			<div class="omni input-surface" class:active={addOpen} role="presentation" onclick={() => searchField?.focus()}>
+				<svg class="shrink-0 text-secondary" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+				{#each fieldChips as c (c.id)}
+					<button type="button" class="omni-chip" title="Retirer ce filtre" onclick={(e) => { e.stopPropagation(); c.clear(); }}>{#if c.color}<span class="omni-dot" style="background-color: {c.color};"></span>{/if}{c.label}<span aria-hidden="true">×</span></button>
+				{/each}
+				<input
+					bind:this={searchField}
+					type="search"
+					placeholder={fieldChips.length ? 'Rechercher…' : 'Rechercher (libellé, note, tags, montant)…'}
+					class="omni-input"
+					aria-label="Rechercher"
+					role="combobox"
+					aria-autocomplete="list"
+					aria-controls="tx-suggest"
+					aria-expanded={suggestions.length > 0}
+					bind:value={searchInput}
+					onfocus={() => (searchFocused = true)}
+					onblur={() => (searchFocused = false)}
+					onkeydown={onSearchKeydown}
+				/>
+				<span class="omni-help" title={'Syntaxe de la recherche\nlidl > 30 septembre : texte, montant et période compris\n63,23 ou 63 : un montant (au centime, ou à 1 € près)\n-uber : sans les lignes Uber\nlidl | carrefour (ou « lidl ou carrefour ») : l’un ou l’autre\n"bistrot du coin" : l’expression exacte\nEntrée : les mots compris deviennent des filtres'} aria-label="Syntaxe de la recherche">?</span>
+			</div>
+			{#if aiOrder && searchFocused}
+				<button
+					type="button"
+					class="smart-hint card absolute top-full left-0 z-30 mt-1 flex w-max max-w-[min(36rem,80vw)] cursor-pointer items-center gap-1.5 px-2.5 py-1.5 text-left text-[12px]"
+					onmousedown={(e) => {
+						e.preventDefault();
+						askAiFromSearch();
+					}}
+				>
+					<kbd class="kbd">↵</kbd>
+					<span class="text-secondary">✨ Demander à l’IA, sur les opérations des autres filtres</span>
+				</button>
+			{:else if suggestions.length}
+				<div id="tx-suggest" class="suggest card absolute top-full left-0 z-30 mt-1 w-full max-w-[34rem] py-1" role="listbox" aria-label="Suggestions">
+					{#each suggestions as sg, i (sg.id)}
+						{#if i === 0 || suggestions[i - 1]!.group !== sg.group}<p class="suggest-group">{sg.group}</p>{/if}
+						<button
+							type="button"
+							class="suggest-item"
+							class:on={i === suggestAt}
+							role="option"
+							aria-selected={i === suggestAt}
+							onmousedown={(e) => {
+								e.preventDefault();
+								sg.apply();
+								suggestHidden = true;
+							}}
+							onmouseenter={() => (suggestAt = i)}
+						>
+							{#if sg.tx}<MerchantMark label={displayLabel(sg.tx)} id={catOfTx(sg.tx)} size={18} />{:else if sg.color}<span class="omni-dot" style="background-color: {sg.color};"></span>{:else if sg.chips}<kbd class="kbd">↵</kbd>{/if}
+							<span class="min-w-0 flex-1 truncate">{sg.label}</span>
+							{#if sg.chips}{#each sg.chips as chip (chip)}<span class="chip chip-accent">{chip}</span>{/each}{/if}
+							{#if sg.detail}<span class="meta-xs tabular shrink-0">{sg.detail}</span>{/if}
+						</button>
+					{/each}
+				</div>
+			{/if}
 		</div>
-		<select class="input-surface cursor-pointer" bind:value={categoryFilter} aria-label="Filtrer par catégorie">
-			<option value="">Toutes catégories</option>
-			{#each CATEGORIES as cat (cat.id)}
-				<option value={cat.id}>{cat.label}</option>
-			{/each}
-		</select>
-		<select class="input-surface cursor-pointer" bind:value={typeFilter} aria-label="Filtrer par type">
-			<option value="all">Tous types</option>
-			<option value="CRDT">Crédits</option>
-			<option value="DBIT">Débits</option>
-		</select>
-		<DateRangePicker bind:from={dateFrom} bind:to={dateTo} {months} />
-		{#if accountOptions.length > 1}
-			<select class="input-surface max-w-44 cursor-pointer" bind:value={accountFilter} aria-label="Filtrer par compte">
-				<option value="">Tous comptes</option>
-				{#each accountOptions as a (a.id)}
-					<option value={a.id}>{a.label}</option>
-				{/each}
-			</select>
-		{/if}
-		{#if tagCounts.length > 0 || tagFilter !== null}
-			<select
-				class="input-surface max-w-48 cursor-pointer"
-				value={tagFilter ?? ''}
-				onchange={(e) => (tagFilter = (e.target as HTMLSelectElement).value || null)}
-				aria-label="Filtrer par tag"
-				title="Opérations d'un tag : leur total s'affiche en tête de page"
-			>
-				<option value="">Tous tags</option>
-				{#each tagCounts as t (t.tag)}
-					<option value={t.tag}>{t.tag} ({t.count})</option>
-				{/each}
-				{#if tagFilter !== null && !tagCounts.some((t) => t.tag === tagFilter)}
-					<option value={tagFilter}>{tagFilter} (0)</option>
-				{/if}
-			</select>
-		{/if}
+		<div class="relative">
+			<button type="button" class="filter-pill input-surface cursor-pointer" aria-haspopup="dialog" aria-expanded={addOpen} onclick={() => (addOpen = !addOpen)}>+ Filtre</button>
+			{#if addOpen}
+				<div class="add-pop card absolute left-0 z-30 mt-1.5 w-72 p-3" role="dialog" tabindex="-1" aria-label="Ajouter un filtre" onfocusout={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) addOpen = false; }} onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); addOpen = false; } }}>
+					<p class="add-group">Catégorie</p>
+					<div class="add-grid">
+						{#each CATEGORIES as cat (cat.id)}
+							<button type="button" class="add-item" class:on={categoryFilter === cat.id} onclick={() => { categoryFilter = categoryFilter === cat.id ? '' : cat.id; subFilter = undefined; }}><span class="omni-dot" style="background-color: {cat.color};"></span>{cat.label}</button>
+						{/each}
+					</div>
+					<p class="add-group">Type</p>
+					<div class="add-grid">
+						<button type="button" class="add-item" class:on={typeFilter === 'DBIT'} onclick={() => { typeFilter = typeFilter === 'DBIT' ? 'all' : 'DBIT'; }}>Débits</button>
+						<button type="button" class="add-item" class:on={typeFilter === 'CRDT'} onclick={() => { typeFilter = typeFilter === 'CRDT' ? 'all' : 'CRDT'; }}>Crédits</button>
+					</div>
+					{#if accountOptions.length > 1}
+						<p class="add-group">Compte</p>
+						<div class="add-list">
+							{#each accountOptions as a (a.id)}
+								<button type="button" class="add-item" class:on={accountFilter === a.id} onclick={() => { accountFilter = accountFilter === a.id ? '' : a.id; }}><span class="truncate">{a.label}</span></button>
+							{/each}
+						</div>
+					{/if}
+					{#if tagCounts.length > 0}
+						<p class="add-group">Tag</p>
+						<div class="add-grid">
+							{#each tagCounts.slice(0, 12) as t (t.tag)}
+								<button type="button" class="add-item" class:on={tagFilter === t.tag} onclick={() => { tagFilter = tagFilter === t.tag ? null : t.tag; }}><span class="truncate">#{t.tag}</span><span class="meta-xs ml-auto">{t.count}</span></button>
+							{/each}
+						</div>
+					{/if}
+				</div>
+			{/if}
+		</div>
+		<DateRangePicker bind:from={dateFrom} bind:to={dateTo} {months}>
+			{#snippet footer()}
+				<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Période à l’ouverture de la page">
+					<span class="meta-xs" title="Ce que la page montre quand tu y arrives par le menu. Retour arrière, rechargement et filtre venu d’une autre page gardent leur période.">À l’ouverture</span>
+					{#each TX_OPENINGS as o (o.id)}
+						<button type="button" class="chip cursor-pointer {txOpening === o.id ? 'chip-accent' : 'chip-muted'}" aria-pressed={txOpening === o.id} title={o.hint} onclick={() => setTxOpening(o.id)}>{o.label}</button>
+					{/each}
+				</div>
+			{/snippet}
+		</DateRangePicker>
 		{#if internalCount() > 0}
 			<!-- 'Virements internes' chip (SPEC v13 §C.3): review the excluded ones -->
 			<button
@@ -2488,6 +3476,12 @@
 				Virements internes · <span class="tabular">{internalCount()}</span>
 			</button>
 		{/if}
+		{#if ruleFilter}
+			<button type="button" class="chip chip-accent press cursor-pointer" title="Retirer le filtre de règle" onclick={() => (ruleFilter = '')}>
+				Règle « {merchantLabel([ruleFilter])} »
+				<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+			</button>
+		{/if}
 		{#if subFilter !== undefined}
 			<!-- Subcategory filter (from the donut): accent chip with a cross -->
 			<button
@@ -2500,31 +3494,68 @@
 				<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
 			</button>
 		{/if}
-		{#if filtersActive}
-			<button
-				type="button"
-				class="press cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors hover:bg-[var(--surface-hover)]"
-				style="color: var(--accent);"
-				onclick={resetFilters}
-			>
-				Réinitialiser
-			</button>
-		{/if}
 		<div class="ml-auto flex items-center">
 			<button
 				type="button"
 				class="btn btn-primary btn-sm"
 				disabled={importing}
-				title="Panneau Imports : relevés de toute banque, exports, PDF (Krak, Natixis, impôts, InfoPortage, véhicule), format reconnu tout seul ; ou glissez les fichiers n'importe où"
+				title={`Ouvrir le panneau Imports — Relevés, exports et PDF, format reconnu tout seul ; ou glissez les fichiers n'importe où${importsLine.length ? `\nDerniers imports : ${importsLine.join(' · ')}` : ''}`}
 				onclick={() => (uiState.importPanelOpen = true)}
 			>
 				{importing ? 'Import en cours…' : 'Importer'}
 			</button>
+			<button
+				type="button"
+				class="press ml-1 grid h-7 w-7 cursor-pointer place-items-center rounded-lg text-secondary transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+				title="Règles apprises, colonnes d’un CSV, opérations supprimées, réinitialisation"
+				aria-label="Plus d’actions sur les données"
+				aria-haspopup="menu"
+				onclick={openDataMenu}
+			>
+				<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>
+			</button>
 		</div>
+		{#if headFolded && wideScreen && stripShown}
+			<div class="fold-wrap">
+				<button type="button" class="fold-band" aria-label="Frise des mois : remonter en haut de la page" onclick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}>
+					{#each monthStrip as b (b.month)}<span class:off={b.state === 'off'} style="height: {Math.max(12, (b.total / stripPeak) * 100)}%;"></span>{/each}
+				</button>
+				<div class="fold-pop card">{@render periodStrip(false)}</div>
+			</div>
+		{/if}
 	</section>
 
 	<!-- Active tag / purchase-day filters on the left (the day filter only applies to the list); bulk selection and view (Liste | Calendrier) on the right -->
 	<div class="mb-2 flex flex-wrap items-center gap-2">
+		{#if view === 'liste' || view === 'fil'}
+			<!-- Quick searches (#342) -->
+			<span class="quick-pills" role="group" aria-label="Recherches rapides">
+				<button type="button" class="qp" class:on={periodMonth === thisMonth} aria-pressed={periodMonth === thisMonth} title="Le mois en cours" onclick={() => (periodMonth === thisMonth ? clearPeriod() : setMonth(thisMonth))}>Ce mois</button>
+				<button type="button" class="qp" class:on={minAmount === 100 && maxAmount === null} aria-pressed={minAmount === 100 && maxAmount === null} title="Les opérations de 100 € et plus" onclick={() => { if (minAmount === 100 && maxAmount === null) minAmount = null; else { minAmount = 100; maxAmount = null; } }}>&gt; 100 €</button>
+				<button type="button" class="qp" class:on={categoryFilter === 'autre'} aria-pressed={categoryFilter === 'autre'} title="La catégorie Autre : ce qui reste à classer" onclick={() => { categoryFilter = categoryFilter === 'autre' ? '' : 'autre'; subFilter = undefined; }}>Non classées</button>
+				{#if openClaims > 0 || refundOnly}<button type="button" class="qp" class:on={refundOnly} aria-pressed={refundOnly} title="Dépenses dont le remboursement est attendu" onclick={() => (refundOnly = !refundOnly)}>À rembourser · {openClaims}</button>{/if}
+				{#each savedState.list as sv (sv.id)}
+					{@const on = sameQuery(currentQuery, sv.query)}
+					{@const total = savedTotals.get(sv.id) ?? 0}
+					<span class="qp-saved" class:on>
+						<button type="button" class="qp-main" aria-pressed={on} title={`Recherche enregistrée « ${sv.name} »\n${sv.query.search ? `Texte : ${sv.query.search}\n` : ''}${formatMonth(dataMonth)} : ${total >= 0 ? formatEUR(total) + ' dépensés' : '+' + formatEUR(-total)}`} onclick={() => (on ? resetFilters() : applySaved(sv.query))}>★ {sv.name} <span class="tabular opacity-70">{total >= 0 ? formatEUR(total) : `+${formatEUR(-total)}`}</span></button>
+						<button type="button" class="qp-x" aria-label="Supprimer « {sv.name} »" title="Supprimer cette recherche" onclick={() => deleteSearch(sv.id)}>×</button>
+					</span>
+				{/each}
+			</span>
+		{/if}
+		{#if freshCount > 0 && (view === 'liste' || view === 'fil')}
+			<button type="button" class="chip {freshOnly ? 'chip-accent' : 'chip-outline'} press cursor-pointer" aria-pressed={freshOnly} title={`Arrivées depuis ta dernière visite\nClic : ne lister qu’elles ; le repère disparaît à la prochaine visite`} onclick={() => (freshOnly = !freshOnly)}><span class="fresh-dot" aria-hidden="true"></span>{freshCount} nouvelle{freshCount > 1 ? 's' : ''}</button>
+		{/if}
+		{#if duplicateCount() > 0 && view === 'liste' && !merchantMode}
+			<button type="button" class="chip {dupOnly ? 'chip-accent' : 'chip-amber'} press cursor-pointer" aria-pressed={dupOnly} title={`Débits qui ressemblent à un double prélèvement\nMême commerçant, même montant, à 2 jours au plus\nClic : ne lister qu’eux`} onclick={() => (dupOnly = !dupOnly)}>{duplicateCount()} doublon{duplicateCount() > 1 ? 's' : ''} ?</button>
+		{/if}
+		{#if methodFilter}
+			<button type="button" class="chip chip-accent press cursor-pointer" title="Retirer le filtre du moyen de paiement" onclick={() => (methodFilter = '')}>
+				<PayIcon method={methodFilter} size={11} /> {METHOD_LABELS[methodFilter].toLowerCase()}
+				<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+			</button>
+		{/if}
 		{#if tagFilter !== null}
 			<button type="button" class="chip chip-accent press cursor-pointer" title="Retirer le filtre de tag" onclick={() => (tagFilter = null)}>
 				tag « {tagFilter} »
@@ -2535,7 +3566,7 @@
 			<button
 				type="button"
 				class="chip chip-accent press cursor-pointer"
-				title="Achats faits ce jour-là (date lue dans le libellé carte) ; la colonne Date montre la date comptable. Cliquer pour retirer."
+				title="Achats faits ce jour-là, clic pour retirer — Date lue dans le libellé carte ; la colonne Date reste la date comptable"
 				onclick={() => {
 					dayFilter = '';
 					dayTo = '';
@@ -2544,7 +3575,7 @@
 				{dayTo ? `achats ${rangeLabel(dayFilter, dayTo)}` : `achats du ${formatDate(dayFilter)}`}
 				<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
 			</button>
-			<button type="button" class="btn btn-secondary btn-sm" title="Ces jours d'achat deviennent une période de vacances (renommable dans Budget › Périodes de vacances)" onclick={vacationFromDays}>
+			<button type="button" class="btn btn-secondary btn-sm" title="Renommable ensuite dans Budget › Périodes de vacances" onclick={vacationFromDays}>
 				Créer une période de vacances
 			</button>
 		{/if}
@@ -2569,7 +3600,7 @@
 						style={periodMonth ? 'color: var(--accent);' : 'color: var(--text-2);'}
 						aria-pressed={periodMonth !== ''}
 						disabled={!stepperMonth}
-						title={periodMonth ? 'Mois affiché : les flèches passent au mois précédent ou suivant qui a des opérations (← / →)' : 'Afficher ce mois seulement'}
+						title={periodMonth ? 'Mois affiché — Les flèches (← / →) passent au mois voisin qui a des opérations' : 'Afficher ce mois seulement'}
 						onclick={() => setMonth(stepperMonth)}
 					>
 						{stepperMonth ? formatMonth(stepperMonth) : 'Aucun mois'}
@@ -2604,13 +3635,15 @@
 			{/if}
 		{/if}
 		<div class="ml-auto flex flex-wrap items-center justify-end gap-2">
+			{#if view === 'liste' && !merchantMode && reviewScope.length}
+				<button type="button" class="btn btn-secondary btn-sm" title={`Revoir les opérations une par une au clavier\n${reviewMonth ? formatMonth(reviewMonth) : 'Période choisie'} : ${reviewSeen} vues sur ${reviewScope.length}`} onclick={openReview}>Revue <span class="tabular meta-xs">{reviewSeen}/{reviewScope.length}</span></button>
+			{/if}
 			{#if view === 'liste'}
-				<span class="hidden md:inline-flex"><RowsToggle /></span>
 				<button
 					type="button"
 					class="btn btn-sm {selectMode ? 'btn-accent' : 'btn-secondary'}"
 					aria-pressed={selectMode}
-					title="Cocher plusieurs opérations pour changer leur catégorie ou leurs tags d'un coup (touche X sur la ligne courante, Maj+clic pour un intervalle)"
+					title="Catégorie ou tags de plusieurs opérations — X : cocher la ligne courante · Maj+clic : un intervalle"
 					onclick={() => (selectMode ? exitSelect() : (selectMode = true))}
 				>
 					{selectMode ? 'Terminer la sélection' : 'Sélectionner'}
@@ -2621,8 +3654,8 @@
 						<button
 							type="button"
 							class="press cursor-pointer px-3 py-1 text-xs font-medium transition-colors duration-150"
-							style={opt.id === sortKey ? 'background-color: var(--accent-soft); color: var(--accent);' : 'color: var(--text-2);'}
-							aria-pressed={opt.id === sortKey}
+							style={opt.id === groupingNow ? 'background-color: var(--accent-soft); color: var(--accent);' : 'color: var(--text-2);'}
+							aria-pressed={opt.id === groupingNow}
 							aria-label={opt.label}
 							title={opt.title}
 							onclick={() => setGrouping(opt.id)}
@@ -2630,6 +3663,18 @@
 							<span class="hidden sm:inline">{opt.label}</span><span class="sm:hidden">{opt.short}</span>
 						</button>
 					{/each}
+				</div>
+			{/if}
+			{#if view !== 'calendrier' && view !== 'changes'}
+				<div class="relative">
+					<button type="button" class="press grid h-7 w-7 cursor-pointer place-items-center rounded-full border text-secondary transition-colors hover:text-[var(--text)]" style="border-color: var(--hairline);{displayOpen ? ' color: var(--accent); background-color: var(--accent-soft);' : ''}" title="Affichage des lignes" aria-label="Affichage des lignes" aria-haspopup="dialog" aria-expanded={displayOpen} onclick={() => (displayOpen = !displayOpen)}>
+						<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8" /><circle cx="16" cy="7" r="2" /><circle cx="10" cy="17" r="2" /></svg>
+					</button>
+					{#if displayOpen}
+						<div class="display-pop card absolute right-0 z-30 mt-1.5 w-[23rem] p-3" role="dialog" tabindex="-1" aria-label="Affichage des lignes" onfocusout={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) displayOpen = false; }} onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); displayOpen = false; } }}>
+							<TxDisplayMenu />
+						</div>
+					{/if}
 				</div>
 			{/if}
 			<div class="flex overflow-hidden rounded-full border" style="border-color: var(--hairline);" role="group" aria-label="Vue de la page" use:segmented>
@@ -2670,15 +3715,71 @@
 		</div>
 	{/if}
 
-	{#if view === 'liste'}
+	{#if filtersActive && view !== 'calendrier' && view !== 'changes'}
+		{@const net = totals.credit - totals.debit}
+		<!-- Totals of the filtered operations above the list (#350), with the filter actions (out of the bar: choosing a filter no longer moves it) -->
+		<div class="sum-line meta-xs mb-2 flex flex-wrap items-center gap-x-1.5 gap-y-1 px-1" role="status" aria-live="polite">
+			<span title="Même calcul que le Budget — Remboursements déduits ; sans virements masqués, épargne, Kraken, Natixis ni en-cours">Σ <span class="tabular" style="color: var(--text);">{filtered.length}</span> opération{filtered.length > 1 ? 's' : ''}</span>
+			<span>· dépenses <span class="tabular font-medium" style="color: var(--text);">{formatEUR(totals.debit)}</span></span>
+			{#if totals.credit > 0}
+				<span>· revenus <span class="tabular font-medium" style="color: var(--accent);">+{formatEUR(totals.credit)}</span></span>
+				<span>· net <span class="tabular" style="color: var(--text);">{net > 0 ? '+' : net < 0 ? '−' : ''}{formatEUR(Math.abs(net))}</span></span>
+			{/if}
+			{#if digest && digest.count > 0}
+				{#if digest.months > 1}<span title={`Moyenne par mois\n${formatEUR(digest.spend)} de dépenses sur ${digest.months} mois, mois sans dépense compris`}>· ≈ <span class="tabular" style="color: var(--text);">{formatEUR(digest.perMonth)}</span> / mois sur {digest.months} mois</span>{/if}
+				{#if digest.biggest && digest.count > 1}<span>· la plus grosse <span class="tabular" style="color: var(--text);">{formatEUR(digest.biggest.amount)}</span> le {formatDateShort(digest.biggest.date)}</span>{/if}
+				{#if digest.last}<span>· dernière {lastText(digest.last)}</span>{/if}
+			{/if}
+			<span class="ml-auto flex items-center gap-1">
+				<button
+					type="button"
+					class="press cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors hover:bg-[var(--surface-hover)]"
+					style="color: var(--accent);"
+					onclick={resetFilters}
+				>
+					Réinitialiser
+				</button>
+				{#if canSave && !savedState.list.some((sv) => sameQuery(currentQuery, sv.query))}
+					<div class="relative">
+						<button type="button" class="press cursor-pointer rounded-lg px-2 py-1.5 text-xs font-medium text-secondary transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text)]" title="Enregistrer cette recherche en raccourci, avec son total du mois" onclick={openSaving}>☆ Enregistrer</button>
+						{#if savingOpen}
+							<form class="card absolute right-0 z-30 mt-1.5 flex w-64 items-center gap-2 p-2" onsubmit={(e) => { e.preventDefault(); confirmSaving(); }} onfocusout={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) savingOpen = false; }}>
+								<!-- svelte-ignore a11y_autofocus -->
+								<input class="input-surface min-w-0 flex-1" placeholder="Nom (Courses, Resto…)" aria-label="Nom de la recherche" bind:value={savingName} autofocus onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); savingOpen = false; } }} />
+								<button type="submit" class="btn btn-primary btn-sm" disabled={!savingName.trim()}>OK</button>
+							</form>
+						{/if}
+					</div>
+				{/if}
+				{#if pinnable}
+					<button
+						type="button"
+						class="press grid h-7 w-7 cursor-pointer place-items-center rounded-lg text-secondary transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+						title="Épingler cette vue — Dans la barre latérale, total à jour ; « ce mois » suit le mois en cours"
+						aria-label="Épingler cette vue dans la barre latérale"
+						onclick={onPinView}
+					>
+						<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v5" /></svg>
+					</button>
+				{/if}
+			</span>
+		</div>
+	{/if}
+	<div bind:this={foldMark} class="fold-mark" aria-hidden="true"></div>
+
+	{#if view === 'changes'}
+		<TxChanges bind:this={changesView} txs={changesTxs} today={changesToday} label={listLabel} markLabel={displayLabel} catOf={catOfTx} counted={countedFlow} onPick={pickChange} />
+	{:else if view === 'liste' && merchantMode}
+		<TxMerchants rows={merchantRows} today={changesToday} label={listLabel} markLabel={displayLabel} catOf={catOfTx} onPick={pickMerchant} />
+	{:else if view !== 'calendrier'}
 	{#if selectMode}
 		{@const excludedCount = selectedTxs.filter((t) => isExcluded(txKey(t))).length}
-		{@const restorableCount = selectedTxs.filter((t) => isExcluded(txKey(t)) && !isWalletWithdrawal(txKey(t))).length}
+		{@const restorableCount = selectedTxs.filter((t) => isExcluded(txKey(t)) && !isRuleExcluded(txKey(t))).length}
 		<!-- Selection actions: bar stuck to the top of the screen while scrolling (the 'Annuler' toast stays visible at the bottom) -->
-		<div class="bulk-bar card mb-3 flex flex-wrap items-center gap-2 px-3 py-2 text-[12px]" role="toolbar" aria-label="Actions sur la sélection">
+		<div style="--tx-search-h: {searchHeight}px;" class="bulk-bar card mb-3 flex flex-wrap items-center gap-2 px-3 py-2 text-[12px]" role="toolbar" aria-label="Actions sur la sélection">
 			<span class="font-medium"><span class="tabular">{selected.size}</span> sélectionnée{selected.size > 1 ? 's' : ''}</span>
 			{#if selected.size > 0}
-				<span class="tabular {selectedTotal > 0 ? 'text-accent' : 'text-secondary'}" title="Net des opérations sélectionnées, comptées comme les totaux de la page : sans les opérations en cours ni les virements masqués">{selectedTotal > 0 ? '+' : selectedTotal < 0 ? '−' : ''}{formatEUR(Math.abs(selectedTotal))}</span>
+				<span class="tabular {selectedTotal > 0 ? 'text-accent' : 'text-secondary'}" title="Net de la sélection — Sans les opérations en cours ni les virements masqués">{selectedTotal > 0 ? '+' : selectedTotal < 0 ? '−' : ''}{formatEUR(Math.abs(selectedTotal))}</span>
 			{/if}
 			{#if selected.size < selectableListed.length}
 				<button type="button" class="meta-xs cursor-pointer hover:underline" onclick={selectAllFiltered}>tout sélectionner ({selectableListed.length})</button>
@@ -2738,7 +3839,7 @@
 				</select>
 			{/if}
 			{#if selected.size > excludedCount}
-				<button type="button" class="btn btn-secondary btn-sm" title="Retirer des entrées/sorties et du budget ; elles restent comptées dans les soldes" onclick={() => bulkExclude(true)}>Masquer du budget</button>
+				<button type="button" class="btn btn-secondary btn-sm" title="Retirer des entrées/sorties et du budget — Elles restent comptées dans les soldes" onclick={() => bulkExclude(true)}>Masquer du budget</button>
 			{/if}
 			{#if restorableCount > 0}
 				<button type="button" class="btn btn-secondary btn-sm" onclick={() => bulkExclude(false)}>Réintégrer au budget</button>
@@ -2748,8 +3849,11 @@
 	{/if}
 
 	<!-- Desktop table (≥ md); the anchor above it is where ← → paging scrolls back to -->
-	<div bind:this={listTop} class="scroll-mt-3" aria-hidden="true"></div>
-	<section class="card hero-in-3 no-callout mb-3 hidden overflow-hidden md:block" use:slideSurface use:contextActions={listActions}>
+	<div bind:this={listTop} style="--tx-search-h: {searchHeight}px;" class="list-anchor scroll-mt-3" aria-hidden="true"></div>
+	{#if view === 'fil'}
+		<TxFeed txs={paginated} all={filtered} today={todayIso()} label={shownLabel} markLabel={displayLabel} catOf={catOfTx} counted={countedFlow} {expandedKey} onToggle={toggleDetail} detail={detailContent} />
+	{:else}
+	<section id="tx-list" style="--tx-search-h: {searchHeight}px;" class="card hero-in-3 no-callout mb-3 hidden overflow-hidden md:block" use:slideSurface use:contextActions={listActions}>
 		<div class="overflow-x-auto">
 			<table class="w-full min-w-[760px] border-collapse text-[12px]">
 				<thead>
@@ -2767,11 +3871,13 @@
 								/>
 							</th>
 						{/if}
+						{#if showDateCol}
 						<th class="sticky-th px-4 py-2">
 							<button type="button" class="label-plain cursor-pointer transition-colors hover:text-[var(--text)]" onclick={() => toggleSort('date')}>
 								Date{sortArrow('date')}
 							</button>
 						</th>
+						{/if}
 						<th class="sticky-th label-plain px-4 py-2" colspan="2">Libellé</th>
 						<th class="sticky-th px-4 py-2">
 							<button type="button" class="label-plain cursor-pointer transition-colors hover:text-[var(--text)]" onclick={() => toggleSort('category')}>
@@ -2780,6 +3886,14 @@
 						</th>
 						{#if hasTags}<th class="sticky-th label-plain px-4 py-2">Tags</th>{/if}
 						{#if hasChecked}<th class="sticky-th label-plain px-2 py-2 text-center">Pointée</th>{/if}
+												<th class="sticky-th w-px px-2 py-2" aria-label="Actions"></th>
+						{#if txDisplay.oneAmount}
+						<th class="sticky-th px-4 py-2 text-right">
+							<button type="button" class="label-plain cursor-pointer transition-colors hover:text-[var(--text)]" title="Trier par dépense (re-clic : par revenu)" onclick={() => toggleSort(sortKey === 'debit' && sortDir === 'asc' ? 'credit' : 'debit')}>
+								Montant{sortKey === 'debit' ? sortArrow('debit') : sortArrow('credit')}
+							</button>
+						</th>
+						{:else}
 						<th class="sticky-th px-4 py-2 text-right">
 							<button type="button" class="label-plain cursor-pointer transition-colors hover:text-[var(--text)]" onclick={() => toggleSort('debit')}>
 								Débit{sortArrow('debit')}
@@ -2790,18 +3904,52 @@
 								Crédit{sortArrow('credit')}
 							</button>
 						</th>
+						{/if}
 						{#if hasBalance}<th class="sticky-th label-plain px-4 py-2 text-right">Solde</th>{/if}
-						<th class="sticky-th w-10 px-2 py-2" aria-label="Actions"></th>
-					</tr>
+						{#if dayBalanceCol}<th class="sticky-th label-plain px-4 py-2 text-right whitespace-nowrap" title={`Solde en fin de journée\n${balanceAccount?.label ?? ''}, depuis le dernier solde connu du compte`}>Solde</th>{/if}
+						</tr>
 				</thead>
-				<tbody class="rows">
+				<tbody class="rows calm" class:ruler={txDisplay.readingRuler}>
 					<!-- Empty first row: a sentence typed there becomes an operation (QuickEntryRow) -->
-					<tr class="border-b" style="border-color: var(--border-subtle); background-color: color-mix(in srgb, var(--accent) 5%, transparent);">
-						<td colspan={colCount} class="p-0"><QuickEntryRow /></td>
+					<!-- On the same line, the next 7 days of direct debits (#334) folded to their count and total; a click lists them under it -->
+					<tr class="entry-line border-b" style="border-color: var(--border-subtle); background-color: color-mix(in srgb, var(--accent) 5%, transparent);">
+						<td colspan={colCount} class="p-0">
+							<div class="flex items-center">
+								<div class="min-w-0 flex-1"><QuickEntryRow /></div>
+								{#if upcoming.length}
+									<button type="button" class="up-toggle" aria-expanded={upcomingOpen} title={upcomingOpen ? 'Replier les prélèvements à venir' : 'Prélèvements prévus dans les 7 jours — Clic : les lister ici'} onclick={() => (upcomingOpen = !upcomingOpen)}>
+										<span class="up-hatch" aria-hidden="true"></span>
+										<span class="font-medium">À venir · 7 jours</span>
+										<span class="up-count meta-xs">{upcoming.length} prélèvement{upcoming.length > 1 ? 's' : ''} prévu{upcoming.length > 1 ? 's' : ''}</span>
+										<span class="tabular">−{formatEUR(upcomingTotal)}</span>
+										<span class="meta-xs w-2.5" aria-hidden="true">{upcomingOpen ? '▾' : '▸'}</span>
+									</button>
+								{/if}
+							</div>
+						</td>
 					</tr>
+					{#if upcoming.length}
+						{#if upcomingOpen}
+							{#each upcoming as i (i.id)}
+								<tr class="up-row">
+																		<td colspan={upSpan} class="px-4 py-1">
+										<span class="flex items-center gap-3 text-[12px]">
+											<span class="tabular w-16 shrink-0">{formatDateShort(i.date)}</span>
+											<span class="min-w-0 flex-1 truncate" title={i.detail ?? ''}>{i.label}</span>
+											{#if i.categoryId}<span class="meta-xs shrink-0">{getCategory(i.categoryId).label}</span>{/if}
+																					</span>
+									</td>
+									<td class="tabular px-4 py-1 text-right text-[12px] whitespace-nowrap">{i.sensitive ? sensitiveEUR(-(i.amount ?? 0)) : `−${formatEUR(i.amount ?? 0)}`}</td>
+									{@render upTrail()}
+</tr>
+							{/each}
+						{/if}
+					{/if}
 					{#each paginated as tx, rowIndex (txKey(tx))}
 						{@const amount = signedAmount(tx)}
-						{@const catId = categorize(tx, budgetState.overrides, undefined, getMerchantCategoryMap())}
+						{@const rowFold = closedFold(tx)}
+						{@const shownAmount = rowFold?.total ?? amount}
+						{@const catId = catOfTx(tx)}
 						{@const sub = getSubcategory(subcategorize(tx, budgetState.overrides, undefined, getMerchantCategoryMap()) ?? '')}
 						{@const expanded = expandedKey === txKey(tx)}
 						{@const isSelected = selected.has(txKey(tx))}
@@ -2811,12 +3959,35 @@
 						{#each catHeads?.before[rowIndex] ?? [] as head (head.group.id)}
 							{@render categoryHeadRow(head)}
 						{/each}
+						{#if !showDateCol && newDay}
+							<tr class="day-head" aria-hidden="true">
+								<td colspan={colCount} class="px-4 pt-3 pb-1">
+									<span class="flex items-baseline gap-2">
+										<span class="day-name">{dayOf(tx) ? dayLong(dayOf(tx)) : 'En cours'}</span>
+										{#if dayOf(tx) && dayOf(tx) > todayIso()}<span class="meta-xs">à venir</span>{/if}
+										<span class="day-rule"></span>
+										{#if day && day.net !== 0}<span class="tabular meta-xs" title={dayNetTitle(day)}>{day.net > 0 ? '+' : '−'}{formatEUR(Math.abs(day.net))}</span>{/if}
+										{#if endBalances?.has(dayOf(tx))}
+											{@const b = endBalances.get(dayOf(tx))!}
+											<span class="end-bal tabular meta-xs" style={b < 0 ? 'color: var(--amber);' : ''} title={`Solde en fin de journée\n${balanceAccount?.label ?? ''}, depuis le dernier solde connu du compte`}>solde {sensitiveEUR(b)}</span>
+										{/if}
+									</span>
+								</td>
+							</tr>
+						{/if}
+						{#if showDateCol && newDay && rowIndex > 0}
+							<tr class="day-sep" aria-hidden="true"><td colspan={colCount}></td></tr>
+						{/if}
 						<!-- Sorted by date, the date alone is written once per day (and on the first row of a page) under a full rule; the day's net is in the date cell's tooltip on every row of the day -->
 						<tr
 							class="row row-hover press group cursor-pointer border-t transition-colors select-none"
 							class:row-cursor={cursor === rowIndex}
 							class:row-selected={isSelected}
+							class:row-ai={aiPreview.has(txKey(tx))}
 							class:quick-pending={tx.source === 'manual'}
+							class:row-fresh={freshKeys.has(txKey(tx))}
+							class:row-open={expanded && panelMode}
+							class:off-month={focusOn && !!tx.booking_date && periodKeyOf(tx.booking_date) !== dataMonth}
 							style="border-color: var({newDay && rowIndex > 0 ? '--hairline' : '--border-subtle'});"
 							data-row-index={rowIndex}
 							tabindex="0"
@@ -2829,7 +4000,7 @@
 							use:contextActions={() => rowActions(tx, rowIndex)}
 						>
 							{#if selectMode}
-								<td class="w-8 py-1 pr-0 pl-4">
+								<td class="w-8 pr-0 pl-4">
 									{#if selectable(tx)}
 										<input
 											type="checkbox"
@@ -2844,7 +4015,8 @@
 									{/if}
 								</td>
 							{/if}
-							<td class="tabular px-4 py-1 whitespace-nowrap {newDay && dayOf(tx) ? 'font-medium' : 'text-secondary'}" title={day && day.count > 1 ? dayNetTitle(day) : undefined}>
+							{#if showDateCol}
+							<td class="tabular px-4 whitespace-nowrap {newDay && dayOf(tx) ? 'font-medium' : 'text-secondary'}" title={day && day.count > 1 ? dayNetTitle(day) : undefined}>
 								{#if showDate}
 									{tx.booking_date ? formatDateShort(tx.booking_date) : '—'}
 									{#if newDay && day && day.count > 1}<span class="sr-only"> net du jour : {formatEUR(day.net)}</span>{/if}
@@ -2852,18 +4024,35 @@
 									<span class="sr-only">{tx.booking_date ? formatDate(tx.booking_date) : 'en cours'}</span>
 								{/if}
 							</td>
-							<td class="w-px py-1 pr-0 pl-4">
-								<MerchantMark label={displayLabel(tx)} id={catId} size={22} title month={tx.booking_date.slice(0, 7)} />
+							{/if}
+							<td class="w-px pr-0 pl-4">
+								<span class="mark-wrap">
+									<span class:tx-private={isPrivateTx(tx)}><MerchantMark label={displayLabel(tx)} id={catId} size={22} title month={periodKeyOf(tx.booking_date)} /></span>
+									{#if txDisplay.paymentIcon}
+										{@const pay = paymentMethod(tx)}
+										{#if pay}
+											<button type="button" class="pay-badge" class:on={methodFilter === pay.method} title={`${METHOD_LABELS[pay.method]}${pay.detail ? ` · ${pay.detail}` : ''}\nClic : ${methodFilter === pay.method ? 'tous les moyens de paiement' : 'seulement ce moyen de paiement'}`} aria-label={METHOD_LABELS[pay.method]} onclick={(e) => { e.stopPropagation(); methodFilter = methodFilter === pay.method ? '' : pay.method; }}><PayIcon method={pay.method} size={9} /></button>
+										{/if}
+									{/if}
+								</span>
 							</td>
-							<td class="w-full max-w-0 min-w-48 py-1 pr-4 pl-2.5">
-								<p class="truncate leading-[1.4] font-medium" title={rawLabel(tx)}>
-									{displayLabel(tx)}
+							<td class="lbl-cell min-w-48 pr-4 pl-2.5">
+								<p class="lbl leading-[1.4]">
+									{#if isPrivateTx(tx)}<span class="lock-mark" title="Masquée à l’écran — Cadenas pour l’afficher" aria-label="Masquée à l’écran"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg></span>{/if}
+									<span class="lbl-text" class:tx-private={isPrivateTx(tx)}>{@render labelText(tx)}</span>
+									{#if tx.note && !isVoucherLine(tx)}
+										<span class="lbl-note" class:tx-private={isPrivateTx(tx)}><span>{isComputedEntry(tx) ? maskAmounts(tx.note) : tx.note}</span></span>
+									{/if}
+									<span class="leader" aria-hidden="true"></span>
 									{#if isExcluded(txKey(tx))}
 										{@const excluded = excludedBadge(txKey(tx))}
 										<!-- Internal transfer hidden from the budget (neutral badge, never red) -->
 										<span class="chip chip-outline ml-2" title={excluded.title}>{excluded.label}</span>
 									{/if}
-									{#if (uiState.accountBadges || isComputedEntry(tx)) && accountBadge(tx)}
+									{#if aiPreview.has(txKey(tx))}
+										<span class="chip chip-accent ml-2" title="Proposé par l’IA, pas encore appliqué">✨ {aiChangeText(aiPreview.get(txKey(tx))!)}</span>
+									{/if}
+									{#if (uiState.accountBadges || isComputedEntry(tx)) && accountBadge(tx) && showBadge(tx) && !isVoucherLine(tx)}
 										{@const badge = accountBadge(tx)!}
 										<span class="chip chip-muted ml-2" title={badge.title} aria-label={badge.title}>{badge.label}</span>
 									{/if}
@@ -2871,50 +4060,74 @@
 										<span class="chip chip-amber ml-2">En cours</span>
 									{/if}
 									<InstalmentChip {tx} class="ml-2" />
+									{#if rowFold}
+										<button type="button" class="chip chip-outline ml-2 cursor-pointer" title={`${rowFold.count} achats chez ce commerçant en ${formatMonth(periodKeyOf(tx.booking_date)).toLowerCase()}\nClic : les afficher un par un`} onclick={(e) => { e.stopPropagation(); toggleMerchantFold(rowFold); }}>× {rowFold.count}</button>
+									{:else if openedFold(tx)}
+										<button type="button" class="meta-xs ml-2 cursor-pointer hover:underline" onclick={(e) => { e.stopPropagation(); toggleMerchantFold(openedFold(tx)!); }}>replier</button>
+									{/if}
+									{#if anomalyOfTx(tx)}
+										{@const a = anomalyOfTx(tx)!}
+										<span class="meta-xs tabular ml-2" style={isAnomalySeen(a) ? '' : 'color: var(--amber);'} title={anomalyNote(tx)}>{deviationText(a.deviation)}</span>
+									{/if}
 									{#if refundOf(txKey(tx))}
 										{@const r = refundOf(txKey(tx))!}
-										<span class="chip {r.state === 'refunded' ? 'chip-accent' : r.state === 'overdue' ? 'chip-amber' : 'chip-outline'} ml-2" title={r.claim.shared ? `Dépense partagée avec ${r.claim.who} : ${r.state === 'refunded' ? `${formatEUR(r.refunded)} reçus` : `part attendue de ${formatEUR(shareRange(r.claim.expected).min)} à ${formatEUR(shareRange(r.claim.expected).max)}`}` : `Remboursement attendu de ${r.claim.who} : ${formatEUR(r.refunded)} reçus sur ${formatEUR(r.claim.expected)}`}>{r.state === 'refunded' ? 'remboursé' : r.state === 'overdue' ? 'remboursement en retard' : r.state === 'closed' ? 'soldé' : 'à rembourser'}</span>
-									{:else if refundedBy(txKey(tx)).length}
+										<span class="chip {r.state === 'refunded' ? 'chip-accent' : r.state === 'overdue' ? 'chip-amber' : 'chip-outline'} ml-2" title={r.state === 'gift' ? `Offert à ${r.claim.who}` : r.claim.shared && r.claim.share === undefined && !r.claim.paid?.length && !r.claim.mode ? `Dépense partagée avec ${r.claim.who} : ${r.state === 'refunded' ? `${formatEUR(r.refunded)} reçus` : `part attendue de ${formatEUR(shareRange(r.claim.expected).min)} à ${formatEUR(shareRange(r.claim.expected).max)}`}` : `Remboursement attendu de ${r.claim.who}${r.claim.mode === 'liquide' ? ' en liquide' : ''} : ${formatEUR(r.refunded)} reçus sur ${formatEUR(claimDue(r.claim))}`}>{r.state === 'gift' ? 'offert' : r.state === 'refunded' ? 'remboursé' : r.state === 'overdue' ? 'remboursement en retard' : r.state === 'closed' ? 'soldé' : 'à rembourser'}</span>
+									{:else if refundedBy(txKey(tx)).length && !shareExclusion(txKey(tx))}
 										<span class="chip chip-accent ml-2" title="Rembourse une dépense : compté en déduction de sa catégorie">remboursement</span>
 									{/if}
 									{#if tx.source === 'manual' && !isPlannedInstalment(tx)}
 										{#if quickEntryStale(tx)}
-											<span class="chip chip-amber ml-2" title="Saisie rapide absente du relevé alors qu'il couvre plus d'une semaine après : montant, compte ou date différents ?">absente du relevé</span>
+											<span class="chip chip-amber ml-2" title="Saisie rapide absente du relevé — Il couvre plus d'une semaine après : montant, compte ou date différents ?">absente du relevé</span>
 										{:else}
-											<span class="chip chip-outline ml-2" title="Saisie rapide : comptée tout de suite, remplacée par l'opération de la banque à l'import du relevé">à rapprocher</span>
+											<span class="chip chip-outline ml-2" title="Saisie rapide, comptée tout de suite — Remplacée par l'opération de la banque à l'import du relevé">à rapprocher</span>
 										{/if}
+									{/if}
+									{#if duplicateOf(tx)}
+										{@const twin = duplicateOf(tx)!}
+										<button type="button" class="chip chip-amber ml-2 cursor-pointer" title={`Même montant chez le même commerçant le ${formatDateShort(twin.booking_date)} : prélevé deux fois ?\nClic : c’est normal, ne plus le signaler`} onclick={(e) => { e.stopPropagation(); dismissDuplicate(tx, twin); }}>doublon ?</button>
+									{/if}
+									{#if paypalPurchaseOf(tx)}
+										<span class="chip chip-outline ml-2" title={`Payé via PayPal\nLibellé de la banque : ${rawLabel(tx)}`}>via PayPal</span>
+									{:else if paypalFundingOf(tx)}
+										{@const funding = paypalFundingOf(tx)!}
+										<span class="chip chip-muted ml-2" title={`Même achat que « ${rawLabel(funding)} » du ${formatDateShort(funding.booking_date)}\nCompté une seule fois : par la ligne de la banque`}>déjà compté</span>
 									{/if}
 									{#if vacationStatus(tx) === 'check'}
 										<button type="button" class="chip chip-amber ml-2 cursor-pointer" title="Comptabilisée après la période : cliquez pour la rattacher à ces vacances" onclick={(e) => { e.stopPropagation(); onAssignVacation(tx, vacationFilter?.id ?? null); }}>à vérifier → Vacances</button>
 									{:else if vacationStatus(tx) === 'refund'}
-										<button type="button" class="chip chip-amber ml-2 cursor-pointer" title="Virement reçu pendant la période : cliquez pour le déduire de ces vacances (remboursement d'un ami)" onclick={(e) => { e.stopPropagation(); onAssignVacation(tx, vacationFilter?.id ?? null); }}>remboursement ? → Vacances</button>
+										<button type="button" class="chip chip-amber ml-2 cursor-pointer" title="Virement reçu pendant la période — Clic : le déduire de ces vacances (remboursement d'un ami)" onclick={(e) => { e.stopPropagation(); onAssignVacation(tx, vacationFilter?.id ?? null); }}>remboursement ? → Vacances</button>
 									{:else if vacationStatus(tx) === 'in'}
 										<span class="chip chip-accent ml-2">vacances</span>
 									{/if}
+									{#if recurring.size}
+										{@const rec = recurringOf(tx, recurring)}
+										{#if rec}<span class="rec-mark ml-2" class:rec-step={recentStep(rec, today)} title={recurringTitle(rec)} aria-label="Prélèvement récurrent">↻</span>{/if}
+									{/if}
 								</p>
-								{#if tx.note}
-									<p class="row-sub meta-xs mt-0.5 truncate">{isComputedEntry(tx) ? maskAmounts(tx.note) : tx.note}</p>
-								{/if}
 							</td>
-							<td class="px-4 py-1" onclick={(e) => e.stopPropagation()}>
+							<td class="px-4" class:cat-text={txDisplay.categoryText} style="--cat-color: {getCategory(catId).color};" onclick={(e) => e.stopPropagation()}>
 								<div class="flex items-center gap-2">
 									{#if tx.source === 'portage'}
 										<!-- Computed entry: category fixed by the Portage tab -->
-										<span class="input-surface w-32 shrink-0 truncate text-secondary" title="Catégorie fixée par l'onglet Portage">{getCategory(catId).label}</span>
+										<span class="input-surface cat-field shrink-0 truncate text-secondary" title={isShareLine(tx) ? 'Catégorie de la dépense partagée' : "Catégorie fixée par l'onglet Portage"}>{getCategory(catId).label}</span>
 									{:else if tx.source === 'cash'}
 										<!-- Cash wallet entry: the typed category lives in the wallet; a write-off always counts in « Autre », even during a holiday -->
 										{#if cashCategoryEditable(tx)}
-											<select class="input-surface w-32 shrink-0 cursor-pointer" value={catId} onchange={(e) => onCashCategoryChange(tx, e)} aria-label="Catégorie">
+											<select class="input-surface cat-field shrink-0 cursor-pointer" value={catId} onchange={(e) => onCashCategoryChange(tx, e)} aria-label="Catégorie">
 												{#each CATEGORIES as cat (cat.id)}
 													<option value={cat.id}>{cat.label}</option>
 												{/each}
 											</select>
 										{:else}
-											<span class="input-surface w-32 shrink-0 truncate text-secondary" title="Reste du porte-monnaie jamais détaillé : en Autre, en Vacances pendant une période de vacances">{getCategory(catId).label}</span>
+											<span class="input-surface cat-field shrink-0 truncate text-secondary" title="Reste du porte-monnaie jamais détaillé — En Autre, ou en Vacances pendant une période de vacances">{getCategory(catId).label}</span>
 										{/if}
+									{:else if splitOf(tx)}
+										{@const parts = splitOf(tx)!}
+										<!-- Split operation (#328): its parts in the tooltip, a click edits them -->
+										<button type="button" class="split-cat cat-field shrink-0" title={`Divisée en ${parts.length} parts\n${parts.map((p) => `${formatEUR(p.amount)} ${getCategory(p.category).label}`).join('\n')}`} onclick={() => openSplit(tx)}><span class="truncate">{getCategory(catId).label}</span><span class="split-n">÷{parts.length}</span></button>
 									{:else}
 									<select
-										class="input-surface w-32 shrink-0 cursor-pointer"
+										class="input-surface cat-field shrink-0 cursor-pointer"
 										value={catId}
 										onchange={(e) => onCategoryChange(tx, e)}
 										aria-label="Catégorie"
@@ -2926,14 +4139,14 @@
 									{/if}
 									<!-- Computed subcategory (v11), inline right of the select (compact mode) -->
 									{#if sub}
-										<span class="meta-xs truncate" title={sub.label}>{sub.label}</span>
+										<span class="meta-xs whitespace-nowrap">{sub.label}</span>
 									{/if}
 								</div>
 							</td>
 							{#if hasTags}
-								<td class="max-w-40 px-4 py-1">
+								<td class="max-w-40 px-4">
 									{#if tx.tags && tx.tags.length > 0}
-										<div class="flex flex-wrap gap-1">
+										<div class="flex gap-2 overflow-hidden whitespace-nowrap">
 											{#each tx.tags as tag (tag)}
 												<button
 													type="button"
@@ -2952,50 +4165,77 @@
 								</td>
 							{/if}
 							{#if hasChecked}
-								<td class="px-2 py-1 text-center">
+								<td class="px-2 text-center">
 									{#if tx.checked}
 										<span class="inline-block" style="color: var(--accent);" title="Opération pointée">✓</span>
 									{/if}
 								</td>
 							{/if}
-							<td class="tabular px-4 py-1 text-right whitespace-nowrap text-debit">
-								{amount < 0 ? `−${formatEUR(-amount)}` : ''}
+							<td class="quick-cell w-px px-2 text-right whitespace-nowrap">
+								{#if tx.source !== 'portage'}
+								<span class="quick-actions">
+									{#if tx.source !== 'cash' && tx.source !== 'demo' && tx.source}
+										<button type="button" class="qa" aria-label="Note" title="Note (N)" onclick={(e) => { e.stopPropagation(); openNote(tx); }}>
+											<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z" /><path d="M13.5 6.5l4 4" /></svg>
+										</button>
+										{#if !isWalletWithdrawal(txKey(tx)) && !shareExclusion(txKey(tx))}
+											<button type="button" class="qa" aria-label={isExcluded(txKey(tx)) ? 'Réintégrer au budget' : 'Masquer du budget'} title={isExcluded(txKey(tx)) ? 'Réintégrer au budget (M)' : 'Masquer du budget (M) : reste dans les soldes'} onclick={(e) => { e.stopPropagation(); toggleInternal(tx); }}>
+												{#if isExcluded(txKey(tx))}
+													<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" /></svg>
+												{:else}
+													<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3l18 18" /><path d="M10.6 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3.2 4.1M6.6 6.6C3.8 8.4 2 12 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6" /></svg>
+												{/if}
+											</button>
+										{/if}
+									{/if}
+									<button type="button" class="qa" class:qa-on={isPrivateTx(tx)} aria-label={isPrivateTx(tx) ? 'Afficher à l’écran' : 'Masquer à l’écran'} title={isPrivateTx(tx) ? 'Afficher à l’écran' : 'Masquer à l’écran : libellé et montant floutés pour un partage d’écran, toujours comptée'} onclick={(e) => { e.stopPropagation(); togglePrivate(tx); }}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg></button>
+									<button
+										type="button"
+										class="qa qa-danger"
+										aria-label="Supprimer cette opération"
+										title="Supprimer"
+										onclick={(e) => {
+											e.stopPropagation();
+											if (tx.source === 'cash') onDeleteCash(tx);
+											else onDeleteTx(tx);
+										}}
+									>
+										<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+											<path d="M4 7h16" />
+											<path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+											<path d="M6.5 7l.8 12a1 1 0 0 0 1 .9h7.4a1 1 0 0 0 1-.9l.8-12" />
+											<path d="M10 11v6M14 11v6" />
+										</svg>
+									</button>
+								</span>
+								{/if}
 							</td>
-							<td class="tabular px-4 py-1 text-right whitespace-nowrap text-accent">
+							{#if txDisplay.oneAmount}
+							<td class:tx-private={isPrivateTx(tx)} class="amt-cell tabular px-4 text-right whitespace-nowrap {shownAmount < 0 ? 'text-debit' : 'text-accent'} {amountWeight(shownAmount)}" title={rowFold ? `Total des ${rowFold.count} achats\nCelui-ci : ${formatEUR(Math.abs(amount))}` : undefined}>
+								{shownAmount < 0 ? `−${formatEUR(-shownAmount)}` : `+${formatEUR(shownAmount)}`}
+							</td>
+							{:else}
+							<td class:tx-private={isPrivateTx(tx)} class="amt-cell tabular px-4 text-right whitespace-nowrap text-debit {shownAmount < 0 ? amountWeight(shownAmount) : ''}" title={rowFold ? `Total des ${rowFold.count} achats\nCelui-ci : ${formatEUR(Math.abs(amount))}` : undefined}>
+								{shownAmount < 0 ? `−${formatEUR(-shownAmount)}` : ''}
+							</td>
+							<td class:tx-private={isPrivateTx(tx)} class="amt-cell tabular px-4 text-right whitespace-nowrap text-accent">
 								{amount >= 0 ? formatEUR(amount) : ''}
 							</td>
+							{/if}
 							{#if hasBalance}
-								<td class="tabular px-4 py-1 text-right whitespace-nowrap text-secondary">
+								<td class="tabular px-4 text-right whitespace-nowrap text-secondary">
 									{tx.balance_after !== undefined ? formatEUR(tx.balance_after) : '—'}
 								</td>
 							{/if}
-							<!-- Deletion: bare bin icon, visible on hover (150 ms); never on a portage entry, a cash entry leaves the wallet -->
-							<td class="px-2 py-1 text-center">
-								{#if tx.source !== 'portage'}
-								<button
-									type="button"
-									class="cursor-pointer text-secondary opacity-0 transition-all duration-150 group-hover:opacity-100 hover:text-[var(--amber)] focus-visible:opacity-100"
-									aria-label="Supprimer cette opération"
-									title="Supprimer"
-									onclick={(e) => {
-										e.stopPropagation();
-										if (tx.source === 'cash') onDeleteCash(tx);
-										else onDeleteTx(tx);
-									}}
-								>
-									<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-										<path d="M4 7h16" />
-										<path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
-										<path d="M6.5 7l.8 12a1 1 0 0 0 1 .9h7.4a1 1 0 0 0 1-.9l.8-12" />
-										<path d="M10 11v6M14 11v6" />
-									</svg>
-								</button>
-								{/if}
-							</td>
+							{#if dayBalanceCol}
+								{@const b = newDay ? endBalances?.get(dayOf(tx)) : undefined}
+								<td class="tabular px-4 text-right whitespace-nowrap text-secondary" style={b !== undefined && b < 0 ? 'color: var(--amber);' : ''}>{b !== undefined ? sensitiveEUR(b) : ''}</td>
+							{/if}
+							<!-- Quick actions on hover (#312): note, hide from the budget, delete; never on a portage entry, a cash entry leaves the wallet -->
 						</tr>
-						{#if expanded}
-							<tr style="background-color: var(--bg);">
-								<td colspan={colCount} class="px-5 py-3">
+						{#if expanded && !panelMode}
+							<tr class="detail-row">
+								<td colspan={colCount} class="detail-cell" style="--cat-color: {getCategory(catId).color};">
 									{@render detailContent(tx)}
 								</td>
 							</tr>
@@ -3021,6 +4261,18 @@
 											ctaLabel={filtersActive ? 'Réinitialiser les filtres' : ''}
 											onCta={filtersActive ? resetFilters : undefined}
 										/>
+										{#if rescue && (rescue.suggestion || rescue.widen.length)}
+											<div class="mt-2 flex flex-wrap items-center justify-center gap-1.5 text-[12px]">
+												{#if rescue.suggestion}
+													{@const name = rescue.suggestion}
+													<span class="text-secondary">Vouliez-vous dire</span>
+													<button type="button" class="chip chip-accent press cursor-pointer" onclick={() => (searchInput = search = name)}>{name}</button>
+												{/if}
+												{#each rescue.widen as w (w.label)}
+													<button type="button" class="chip chip-outline press cursor-pointer" onclick={w.apply}>{w.label} · <span class="tabular">{w.count}</span></button>
+												{/each}
+											</div>
+										{/if}
 									{/if}
 								</td>
 							</tr>
@@ -3039,7 +4291,7 @@
 		<div class="card p-1"><QuickEntryRow compact /></div>
 		{#each paginated as tx, i (txKey(tx))}
 			{@const amount = signedAmount(tx)}
-			{@const catId = categorize(tx, budgetState.overrides, undefined, getMerchantCategoryMap())}
+			{@const catId = catOfTx(tx)}
 			{@const sub = getSubcategory(subcategorize(tx, budgetState.overrides, undefined, getMerchantCategoryMap()) ?? '')}
 			{@const expanded = expandedKey === txKey(tx)}
 			{@const isSelected = selected.has(txKey(tx))}
@@ -3057,6 +4309,7 @@
 			<div
 				class="card press fade-slide cursor-pointer p-3 select-none"
 				class:card-selected={isSelected}
+				class:row-ai={aiPreview.has(txKey(tx))}
 				class:quick-pending={tx.source === 'manual'}
 				style="--stagger: {Math.min(i, 10) * 30}ms;"
 				tabindex="0"
@@ -3083,14 +4336,17 @@
 							}}
 						/>
 					{/if}
-					<MerchantMark label={displayLabel(tx)} id={catId} size={28} month={tx.booking_date.slice(0, 7)} />
+					<MerchantMark label={displayLabel(tx)} id={catId} size={28} month={periodKeyOf(tx.booking_date)} />
 					<div class="min-w-0 flex-1">
-						<p class="truncate text-sm font-medium" title={rawLabel(tx)}>
-							{displayLabel(tx)}
+						<p class="truncate text-sm font-medium" title={labelTip(tx)}>
+							{@render labelText(tx)}
 							{#if isExcluded(txKey(tx))}
 								{@const excluded = excludedBadge(txKey(tx))}
 								<!-- Internal transfer hidden from the budget (neutral badge) -->
 								<span class="chip chip-outline ml-1.5" title={excluded.title}>{excluded.label}</span>
+							{/if}
+							{#if aiPreview.has(txKey(tx))}
+								<span class="chip chip-accent ml-1.5" title="Proposé par l’IA, pas encore appliqué">✨ {aiChangeText(aiPreview.get(txKey(tx))!)}</span>
 							{/if}
 							{#if (uiState.accountBadges || isComputedEntry(tx)) && accountBadge(tx)}
 								{@const badge = accountBadge(tx)!}
@@ -3100,6 +4356,10 @@
 								<span class="chip chip-amber ml-1.5">En cours</span>
 							{/if}
 							<InstalmentChip {tx} class="ml-1.5" />
+							{#if anomalyOfTx(tx)}
+								{@const a = anomalyOfTx(tx)!}
+								<span class="meta-xs tabular ml-1.5" style={isAnomalySeen(a) ? '' : 'color: var(--amber);'} title={anomalyNote(tx)}>{deviationText(a.deviation)}</span>
+							{/if}
 							{#if tx.source === 'manual' && !isPlannedInstalment(tx)}
 								<span class="chip {quickEntryStale(tx) ? 'chip-amber' : 'chip-outline'} ml-1.5">{quickEntryStale(tx) ? 'absente du relevé' : 'à rapprocher'}</span>
 							{/if}
@@ -3128,7 +4388,7 @@
 						{/if}
 					</div>
 					<div class="shrink-0 text-right">
-						<p class="tabular text-sm font-semibold {amount >= 0 ? 'text-accent' : 'text-debit'}">
+						<p class="tabular text-sm font-semibold {amount >= 0 ? 'text-gain' : 'text-debit'}">
 							{amount >= 0 ? '+' : '−'}{formatEUR(Math.abs(amount))}
 						</p>
 						{#if tx.balance_after !== undefined}
@@ -3170,6 +4430,9 @@
 			{@render categoryHeadLine(head)}
 		{/each}
 	</section>
+
+	{/if}
+
 
 	<!-- Pagination -->
 	{#if pageCount > 1}
@@ -3280,7 +4543,7 @@
 								data-cal-date={d.date}
 								aria-pressed={!!calPanel && calPanel.from <= d.date && d.date <= calPanel.to}
 								aria-label="{formatDate(d.date)} : {d.count === 0 ? 'aucun achat' : `${d.count} achat${d.count > 1 ? 's' : ''}, ${formatEUR(d.spend)}`}"
-								title={d.count === 0 ? `${formatDate(d.date)} · aucun achat — glisser sur plusieurs jours pour voir une période` : `${formatDate(d.date)} : ${d.count} achat${d.count > 1 ? 's' : ''}, ${formatEUR(d.spend)}${d.spend < 0 ? ' (plus de remboursements que d’achats)' : ''} — cliquer pour les voir à côté, ou glisser sur plusieurs jours`}
+								title={d.count === 0 ? `${formatDate(d.date)} · aucun achat — Glisser sur plusieurs jours pour une période` : `${formatDate(d.date)} : ${d.count} achat${d.count > 1 ? 's' : ''}, ${formatEUR(d.spend)} — Clic : les voir à côté · glisser : plusieurs jours${d.spend < 0 ? ' ; plus de remboursements que d’achats' : ''}`}
 								onpointerdown={(e) => calPointerDown(e, d.date)}
 								onclick={() => calClick(d.date)}
 							>
@@ -3320,7 +4583,7 @@
 										{@const opened = calOpenKey === key}
 										<li class="cal-op-item" class:cal-op-open={opened}>
 											<button type="button" class="cal-op press" aria-expanded={opened} onclick={() => (calOpenKey = opened ? null : key)}>
-												<MerchantMark label={displayLabel(item.tx)} id={catId} size={22} month={item.tx.booking_date.slice(0, 7)} />
+												<MerchantMark label={displayLabel(item.tx)} id={catId} size={22} month={periodKeyOf(item.tx.booking_date)} />
 												<span class="min-w-0 flex-1 text-left">
 													<span class="block truncate text-[12.5px]" style="color: var(--text);">{displayLabel(item.tx)}</span>
 													<span class="meta-xs block truncate">{getCategory(catId).label}{multiDay ? ` · ${rangeLabel(item.date, item.date)}` : ''}</span>
@@ -3354,7 +4617,7 @@
 								</ul>
 							{/if}
 							<div class="flex flex-wrap gap-1.5 border-t pt-2" style="border-color: var(--border-subtle);">
-								<button type="button" class="btn btn-secondary btn-sm" title="Ces jours d'achat deviennent une période de vacances (renommable dans Budget › Périodes de vacances)" onclick={() => calPanel && vacationFrom(calPanel.from, calPanel.to)}>
+								<button type="button" class="btn btn-secondary btn-sm" title="Renommable ensuite dans Budget › Périodes de vacances" onclick={() => calPanel && vacationFrom(calPanel.from, calPanel.to)}>
 									Créer une période de vacances
 								</button>
 								<button type="button" class="btn btn-secondary btn-sm" title="La liste des opérations, filtrée sur ces jours d'achat" onclick={listDays}>Voir dans la liste</button>
@@ -3407,7 +4670,7 @@
 	{@const cat = getCategory(g.id)}
 	{@const share = spendingShare(g, totals.debit)}
 	<tr class="cat-head border-t" style="border-color: var(--hairline); background-color: color-mix(in srgb, {cat.color} 5%, transparent);" use:contextActions={() => headActions(g.id)}>
-		<td colspan={colCount - (hasBalance ? 4 : 3)} class="relative px-4 py-1">
+		<td colspan={upSpan} class="relative px-4 py-1">
 			<button
 				type="button"
 				class="flex w-full cursor-pointer items-center gap-2 text-left"
@@ -3424,14 +4687,35 @@
 			</button>
 			{#if share > 0}<span class="cat-share" style="width: {share * 100}%; background-color: {cat.color};" aria-hidden="true"></span>{/if}
 		</td>
+		{#if txDisplay.oneAmount}
+			<td class="tabular px-4 py-1 text-right font-medium whitespace-nowrap {g.net < 0 ? 'text-debit' : 'text-accent'}" title={catNetTitle(g)}>{g.net < 0 ? `−${formatEUR(-g.net)}` : g.net > 0 ? `+${formatEUR(g.net)}` : ''}</td>
+		{:else}
 		<td class="tabular px-4 py-1 text-right font-medium whitespace-nowrap text-debit" title={g.net < 0 ? catNetTitle(g) : undefined}>{g.net < 0 ? `−${formatEUR(-g.net)}` : ''}</td>
 		<td class="tabular px-4 py-1 text-right font-medium whitespace-nowrap text-accent" title={g.net > 0 ? catNetTitle(g) : undefined}>{g.net > 0 ? formatEUR(g.net) : ''}</td>
-		{#if hasBalance}<td></td>{/if}
-		<td></td>
+		{/if}
+				{#if hasBalance}<td></td>{/if}
+		{#if dayBalanceCol}<td></td>{/if}
 	</tr>
 {/snippet}
 
 <!-- « Catégorie » sort, phone: header line of a category above its cards, like the day headers -->
+{#snippet periodStrip(inHead: boolean)}
+	<MonthStrip
+		bars={monthStrip}
+		onRange={pickPeriod}
+		height={inHead ? 34 : 30}
+		quiet={inHead}
+		label="Dépenses par mois des opérations filtrées, aux couleurs de leurs trois premières catégories : glisse pour choisir la période, clic pour un mois"
+		hint={`Dépenses par mois, aux couleurs des trois premières catégories du mois — ${dateFrom || dateTo ? 'Clic sur le mois choisi pour revenir à toute la période' : 'Glisse pour choisir la période, clic pour un mois'}`}
+	/>
+{/snippet}
+
+{#snippet upTrail()}
+	{#if !txDisplay.oneAmount}<td></td>{/if}
+	{#if hasBalance}<td></td>{/if}
+	{#if dayBalanceCol}<td></td>{/if}
+{/snippet}
+
 {#snippet categoryHeadLine(head: CategoryHead)}
 	{@const g = head.group}
 	{@const cat = getCategory(g.id)}
@@ -3455,11 +4739,54 @@
 {/snippet}
 
 <!-- Detail of an operation, in reading order: what it is (raw label, source, dates), what the user files, its merchant's history, what it is linked to, the actions, then the technical facts on one line -->
+{#snippet idCard(tx: Transaction)}
+	{@const amount = signedAmount(tx)}
+	{@const pay = paymentMethod(tx)}
+	{@const rec = recurringOf(tx, fixedIndex)}
+	{@const catId = catOfTx(tx)}
+	{@const sub = getSubcategory(subcategorize(tx, budgetState.overrides, undefined, getMerchantCategoryMap()) ?? '')}
+	{@const hidden = isPrivateTx(tx)}
+	{@const history = openHistory?.key === txKey(tx) ? openHistory.history : null}
+	<!-- Identity card (#355): who, how much, when and how, its category, then its story at this merchant -->
+	<div class="id-card">
+		<div class="flex items-start gap-3">
+			<span class:tx-private={hidden}><MerchantMark label={displayLabel(tx)} id={catId} size={44} /></span>
+			<div class="min-w-0 flex-1">
+				<p class="id-name" class:tx-private={hidden}>{shownLabel(tx)}</p>
+				<p class="meta-xs mt-0.5 flex flex-wrap items-center gap-x-1.5">
+					<span>{tx.booking_date ? dayLong(tx.booking_date) : 'en cours'}</span>
+					{#if pay}<span class="inline-flex items-center gap-1">· <PayIcon method={pay.method} size={11} /> {METHOD_LABELS[pay.method]}{pay.detail ? ` · ${pay.detail}` : ''}</span>{/if}
+					{#if !isComputedEntry(tx)}<span class="min-w-0 break-words">· {accountLabel(accountIdOf(tx))}</span>{/if}
+				</p>
+			</div>
+			<p class="id-amount tabular {amount < 0 ? '' : 'text-accent'}" class:tx-private={hidden}>{amount < 0 ? '−' : '+'}{formatEUR(Math.abs(amount))}</p>
+		</div>
+		<div class="id-cat cat-text mt-2 flex items-center gap-2" style="--cat-color: {getCategory(catId).color};">
+			{#if splitOf(tx)}
+				<button type="button" class="split-cat" onclick={() => openSplit(tx)}><span>{getCategory(catId).label}</span><span class="split-n">÷{splitOf(tx)!.length}</span></button>
+			{:else if tx.source === 'portage' || (tx.source === 'cash' && !cashCategoryEditable(tx))}
+				<span class="input-surface">{getCategory(catId).label}</span>
+			{:else}
+				<select class="input-surface cat-field cursor-pointer" value={catId} onchange={(e) => (tx.source === 'cash' ? onCashCategoryChange(tx, e) : onCategoryChange(tx, e))} aria-label="Catégorie">
+					{#each CATEGORIES as cat (cat.id)}<option value={cat.id}>{cat.label}</option>{/each}
+				</select>
+			{/if}
+			{#if sub}<span class="meta-xs">{sub.label}</span>{/if}
+		</div>
+		{#if rec}
+			<p class="meta-xs mt-1.5">↻ {CADENCE_TEXT[rec.cadence]} · prochain vers le {formatDateShort(rec.nextDate)} · ≈ {formatEUR(rec.monthly * 12)} par an</p>
+		{/if}
+		{#if history}
+			<div class="mt-2"><MerchantHistory {history} color={getCategory(catId).color} onShowAll={() => filterMerchant(tx)} onFile={openHistory?.fileable ? (id: CategoryId) => fileLikeOthers(tx, id) : undefined} /></div>
+		{/if}
+	</div>
+{/snippet}
+
 {#snippet detailHead(tx: Transaction, top: string, bottom: string, aside: string)}
 	<!-- A bank operation: its raw label, quiet, over its dates, with its source and account as one chip; a computed entry (cash, portage), whose row already has its badge: its note over its date and how it counts -->
 	{@const bank = !isComputedEntry(tx)}
 	{@const source = sourceChip(tx)}
-	<div class="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
+		<div class="{bank ? 'op-head' : ''} flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
 		<div class="min-w-0 flex-[1_1_16rem]">
 			{#if top}<p class="break-words" style={bank ? 'color: var(--text-2);' : ''}>{top}</p>{/if}
 			<p class={top ? 'mt-0.5' : ''} style={bank ? '' : 'color: var(--text-2);'}>{bottom}{#if aside}<span style="color: var(--text-2);">{` · ${aside}`}</span>{/if}</p>
@@ -3479,7 +4806,7 @@
 	<div class="op-detail">
 		{#if tx.source === 'portage'}
 			{@const refundable = amount < 0 && !!tx.remittance_information[0]?.startsWith('Payé en ')}
-			{@render detailHead(tx, maskAmounts(tx.note ?? ''), entryDates(tx), 'écriture calculée depuis tes documents de portage : comptée dans le budget, jamais dans tes soldes')}
+			{@render detailHead(tx, maskAmounts(tx.note ?? ''), entryDates(tx), isShareLine(tx) ? 'écriture calculée de l’ardoise : comptée dans le budget, jamais dans tes soldes' : shareExclusion(key) ? `${shareExclusion(key)} : hors budget` : 'écriture calculée depuis tes documents de portage : comptée dans le budget, jamais dans tes soldes')}
 			{#if refundable && refund === 'linked'}
 				<div class="op-grid">
 					<span class="op-label">Lié à</span>
@@ -3487,7 +4814,7 @@
 				</div>
 			{/if}
 			<div class="op-actions op-actions-flat">
-				<button type="button" class="btn btn-secondary btn-sm" onclick={(e) => { e.stopPropagation(); navigate('/portage'); }}>Ouvrir l'onglet Portage</button>
+				{#if !isShareLine(tx)}<button type="button" class="btn btn-secondary btn-sm" onclick={(e) => { e.stopPropagation(); navigate('/portage'); }}>Ouvrir l'onglet Portage</button>{/if}
 				<!-- Typed Swile / culture voucher spends can be shared with someone who pays back -->
 				{#if refundable && refund === 'action'}
 					<span class="refund-slot" title="Sécu, mutuelle, une avance à quelqu'un, un retour en magasin"><RefundControl {tx} /></span>
@@ -3506,7 +4833,7 @@
 							{#each CATEGORIES as cat (cat.id)}<option value={cat.id}>{cat.label}</option>{/each}
 						</select>
 					{:else}
-						<span title="Reste du porte-monnaie jamais détaillé : en Autre, en Vacances pendant une période de vacances">{getCategory(catId).label}</span>
+						<span title="Reste du porte-monnaie jamais détaillé — En Autre, ou en Vacances pendant une période de vacances">{getCategory(catId).label}</span>
 					{/if}
 				</div>
 				{#if history}
@@ -3523,7 +4850,7 @@
 				{#if refundable && refund === 'action'}
 					<span class="refund-slot" title="Sécu, mutuelle, une avance à quelqu'un, un retour en magasin"><RefundControl {tx} /></span>
 				{/if}
-				<button type="button" class="op-danger" title="Retirer cette entrée du porte-monnaie (annulable)" onclick={(e) => { e.stopPropagation(); onDeleteCash(tx); }}>Supprimer</button>
+				<button type="button" class="op-danger link-danger" title="Retirer cette entrée du porte-monnaie (annulable)" onclick={(e) => { e.stopPropagation(); onDeleteCash(tx); }}>Supprimer</button>
 			</div>
 		{:else}
 			{@const amazon = amazonMatchFor(tx)}
@@ -3534,15 +4861,18 @@
 			{@const bankCategory = tx.bank_category ? `${tx.bank_category}${tx.bank_subcategory ? ` › ${tx.bank_subcategory}` : ''}` : ''}
 			{@const bankHint = tx.bank_subcategory || tx.bank_category || ''}
 			{@const withdrawal = isWalletWithdrawal(key)}
-			{@const excluded = !withdrawal && isExcluded(key)}
+			{@const shareOut = shareExclusion(key)}
+			{@const excluded = !withdrawal && !shareOut && isExcluded(key)}
 			{@const linkedAsset = assetOfTx(key)}
 			{@const expenseNote = noteOfTx(key)}
-			{@const foreign = foreignAmount(tx)}
-			{@render detailHead(
+							{@const foreign = foreignAmount(tx)}
+				{@const care = careByTx.get(key)}
+				{#if panelMode}<button type="button" class="op-more-toggle meta-xs" aria-expanded={panelDetails} onclick={() => (panelDetails = !panelDetails)}>Détails {panelDetails ? '▴' : '▾'}</button>{/if}
+				{@render detailHead(
 				tx,
 				rawLabel(tx),
 				foreign ? `${entryDates(tx)} · ${foreign}` : entryDates(tx),
-				withdrawal ? 'retrait vers le porte-monnaie : hors budget, compté dans les soldes' : excluded ? `${isInternal(key) ? 'virement interne : ' : ''}hors entrées/sorties et budget, compté dans les soldes` : ''
+				withdrawal ? 'retrait vers le porte-monnaie : hors budget, compté dans les soldes' : shareOut ? `${shareOut} : hors budget` : excluded ? `${isInternal(key) ? 'virement interne : ' : ''}hors entrées/sorties et budget, compté dans les soldes` : ''
 			)}
 			{#if amazon}
 				<!-- Items of the matched Amazon order: one per row, with its price -->
@@ -3558,6 +4888,7 @@
 					</ul>
 				</div>
 			{/if}
+			<div class="op-cols" class:with-side={!!history}>
 			<div class="op-grid">
 				<!-- The phone card has no category select of its own -->
 				<span class="op-label op-phone">Catégorie</span>
@@ -3566,21 +4897,28 @@
 						{#each CATEGORIES as cat (cat.id)}<option value={cat.id}>{cat.label}</option>{/each}
 					</select>
 				</div>
+				{#if care}
+					<span class="op-label">Sécu</span>
+					<div class="op-cell">
+						<span title="{careDayOf(care.payment) ? `Soin du ${formatDate(careDayOf(care.payment)!)} · ` : ''}coût {formatEUR(care.cost)} · payé le {formatDate(care.payment.date)} {care.payment.toInsured ? 'sur ton compte' : 'directement au soignant'} · reste avant mutuelle{care.kept ? ` · ${formatEUR(care.kept)} de franchise retenus à part` : ''}">Remboursé <span class="tabular">{formatEUR(care.back)}</span>, reste <span class="tabular">{formatEUR(care.left)}</span></span>
+						{#if care.payment.pdf}<button type="button" class="btn btn-ghost btn-sm" onclick={(e) => { e.stopPropagation(); openAmeliPdf(care.payment); }}>Décompte</button>{/if}
+					</div>
+				{/if}
 				<!-- Subcategory: computed (v11), editable for the operation or its whole merchant; the bank's own category as a hint -->
 				{#if detailSubs.length > 0}
 					<span class="op-label">Sous-catégorie</span>
 					<div class="op-cell">
 						<select class="op-field input-surface cursor-pointer" value={detailSub?.id ?? ''} onchange={(e) => onSubChange(tx, e)} aria-label="Sous-catégorie">
-							<option value="">—</option>
+							<option value="">aucune</option>
 							{#each detailSubs as s (s.id)}<option value={s.id}>{s.label}</option>{/each}
 						</select>
 						{#if merchant}
-							<label class="meta-xs flex cursor-pointer items-center gap-1">
-								<input type="checkbox" bind:checked={subForMerchant} />
+							<label class="op-more meta-xs flex cursor-pointer items-center gap-1">
+									<input type="checkbox" bind:checked={subForMerchant} />
 								pour tout « {merchant} »
 							</label>
 						{/if}
-						{#if bankHint}<span class="meta-xs" title="Catégorie donnée par la banque : {bankCategory}">banque : {bankHint}</span>{/if}
+						{#if bankHint}<span class="op-more meta-xs" title="Catégorie donnée par la banque : {bankCategory}">banque : {bankHint}</span>{/if}
 					</div>
 				{/if}
 				{#if vacationState.periods.length > 0}
@@ -3588,7 +4926,7 @@
 					<span class="op-label">Vacances</span>
 					<div class="op-cell">
 						<select class="op-field input-surface cursor-pointer {catId === 'vacances' && vacationOf(tx) ? 'op-field-fit' : ''}" value={catId === 'vacances' ? (vacationOf(tx)?.id ?? '') : ''} onchange={(e) => onAssignVacation(tx, (e.target as HTMLSelectElement).value || null)} aria-label="Période de vacances">
-							<option value="">—</option>
+							<option value="">aucune</option>
 							{#each vacationState.periods as p (p.id)}
 								<option value={p.id}>{p.label} ({formatDate(p.start)} → {formatDate(p.end)})</option>
 							{/each}
@@ -3626,7 +4964,7 @@
 						<input
 							type="text"
 							class="op-field input-surface"
-							placeholder={(tx.tags?.length ?? 0) > 0 ? 'Autre tag (Entrée)' : 'ex. travaux cuisine (Entrée)'}
+							placeholder={(tx.tags?.length ?? 0) > 0 ? '+ tag' : '+ tag (Entrée)'}
 							aria-label="Ajouter un tag"
 							maxlength="60"
 							bind:value={tagDraft}
@@ -3654,7 +4992,7 @@
 							type="text"
 							class="input-surface w-full max-w-md"
 							data-note-input
-							placeholder="ex. cadeau neveu, remboursé par Morgan…"
+							placeholder="+ note"
 							value={expandedKey === key && document.activeElement?.hasAttribute('data-note-input') ? noteDraft : (tx.note ?? '')}
 							onfocus={() => (noteDraft = tx.note ?? '')}
 							oninput={(e) => (noteDraft = (e.target as HTMLInputElement).value)}
@@ -3670,15 +5008,11 @@
 					</span>
 				</label>
 				<!-- Merchant history: its last amounts, a price change, where its other operations are filed -->
-				{#if history}
-					<span class="op-label">Historique</span>
-					<div class="op-cell"><MerchantHistory {history} color={getCategory(catId).color} onShowAll={() => filterMerchant(tx)} onFile={fileLike} /></div>
-				{/if}
 				{#if expenseNote || linkedAsset || refund === 'linked'}
 					<span class="op-label">Lié à</span>
 					<div class="op-cell">
 						{#if expenseNote}
-							<button type="button" class="op-link" title="Avancée pour le portage : neutralisée dans le budget, le remboursement arrive avec le salaire du mois suivant" onclick={(e) => { e.stopPropagation(); navigate('/portage'); }}>Portage · note de frais n° {expenseNote.note.numero}{expenseNote.ligne.commentaire ? ` (${expenseNote.ligne.commentaire})` : ''}</button>
+							<button type="button" class="op-link" title="Avancée pour le portage — Neutralisée dans le budget, remboursée avec le salaire du mois suivant" onclick={(e) => { e.stopPropagation(); navigate('/portage'); }}>Portage · note de frais n° {expenseNote.note.numero}{expenseNote.ligne.commentaire ? ` (${expenseNote.ligne.commentaire})` : ''}</button>
 						{/if}
 						{#if expenseNote && linkedAsset}<span aria-hidden="true" style="color: var(--text-2);">·</span>{/if}
 						{#if linkedAsset}
@@ -3701,15 +5035,23 @@
 					</div>
 				{/if}
 			</div>
+			{#if history}
+				<!-- Merchant history on the right (#312): its last amounts, a price change, where its other operations are filed -->
+				<aside class="op-side">
+					<p class="op-label">Chez {merchant || 'ce commerçant'}</p>
+					<MerchantHistory {history} color={getCategory(catId).color} onShowAll={() => filterMerchant(tx)} onFile={fileLike} />
+				</aside>
+			{/if}
+			</div>
 			<!-- Actions: budget exclusion (v13 §C.3), refund, possession, then deletion apart -->
 			<div class="op-actions">
-				{#if !withdrawal}
+				{#if !withdrawal && !shareOut}
 					<button
 						type="button"
 						class="btn btn-secondary btn-sm"
 						title={excluded
 							? 'Réintégrer cette opération dans les totaux du budget (M)'
-							: 'Opération exceptionnelle (solde de tout compte, virement entre vos comptes, gros achat ponctuel…) : la retirer des entrées/sorties et du budget. Elle reste comptée dans les soldes. (M)'}
+							: 'Masquer une opération exceptionnelle (M) — Solde de tout compte, gros achat ponctuel… : elle reste dans les soldes'}
 						onclick={(e) => {
 							e.stopPropagation();
 							toggleInternal(tx);
@@ -3749,7 +5091,7 @@
 						<button
 							type="button"
 							class="btn btn-secondary btn-sm"
-							title="Instrument, hi-fi… : suivi dans Patrimoine › Biens, à part du patrimoine financier"
+							title="Instrument, hi-fi… — Suivi dans Patrimoine › Biens, à part du patrimoine financier"
 							onclick={(e) => {
 								e.stopPropagation();
 								openAttach(tx);
@@ -3759,7 +5101,7 @@
 				{/if}
 				<button
 					type="button"
-					class="op-danger"
+					class="op-danger link-danger"
 					title="Supprimer cette opération (annulable)"
 					onclick={(e) => {
 						e.stopPropagation();
@@ -3768,12 +5110,48 @@
 				>
 			</div>
 			<!-- Technical facts: cleared flag, value and analysis dates when they differ, balance, bank category when not shown above, key -->
-			<p class="op-tech">
-				Pointée : {tx.checked ? 'oui' : 'non'}{#if tx.value_date && tx.value_date !== tx.booking_date}&nbsp;· valeur {formatDateShort(tx.value_date)}{/if}{#if tx.analysis_date && tx.analysis_date !== tx.booking_date}&nbsp;· analyse {formatDateShort(tx.analysis_date)}{/if}{#if tx.balance_after !== undefined}&nbsp;· solde après <span class="tabular">{sensitiveEUR(tx.balance_after)}</span>{/if}{#if bankCategory && detailSubs.length === 0}&nbsp;· catégorie banque : {bankCategory}{/if}&nbsp;· clé <span class="tabular select-all">{key}</span>
+			{@const facts = [tx.checked ? 'pointée' : '', tx.value_date && tx.value_date !== tx.booking_date ? `valeur ${formatDateShort(tx.value_date)}` : '', tx.analysis_date && tx.analysis_date !== tx.booking_date ? `analyse ${formatDateShort(tx.analysis_date)}` : '', bankCategory && detailSubs.length === 0 ? `catégorie banque : ${bankCategory}` : ''].filter(Boolean)}
+			<p class="op-tech" title="Clé de l’opération : {key}">
+				{facts.join(' · ')}{#if tx.balance_after !== undefined}{facts.length ? ' · ' : ''}solde après <span class="tabular">{sensitiveEUR(tx.balance_after)}</span>{/if}
 			</p>
 		{/if}
 	</div>
 {/snippet}
+
+<TxAiDock />
+{#if panelTx}
+	{@const tx = panelTx}
+	{@const smart = smartActions(tx)}
+	<!-- Operation panel (#354): card (#355), what fits it (#356), then its properties and the usual actions -->
+	<aside
+		class="tx-panel"
+		use:portal
+		aria-label="Détail de l’opération"
+		style="--cat-color: {getCategory(catOfTx(tx)).color};"
+		in:fly={{ x: 400, opacity: 1, duration: reduceMotion ? 0 : PANEL_IN_MS, easing: cubicOut }}
+		out:fly={{ x: 400, opacity: 1, duration: reduceMotion ? 0 : PANEL_OUT_MS, easing: cubicIn }}
+	>
+		<div class="tx-panel-top">
+			<span class="meta-xs">↑ ↓ précédente / suivante · Échap pour fermer</span>
+			<button type="button" class="tx-panel-x" aria-label="Fermer le détail" onclick={() => (expandedKey = null)}>×</button>
+		</div>
+		<div class="tx-panel-swap" class:swap-a={panelSwap % 2 === 0} class:swap-b={panelSwap % 2 === 1}>
+			{@render idCard(tx)}
+			{#if smart.length}
+				<div class="smart">
+					{#each smart as a (a.label)}
+						<button type="button" class="smart-btn" class:danger={a.danger} title={a.title} onclick={a.run}>{a.label}</button>
+					{/each}
+				</div>
+			{/if}
+			<div class="tx-panel-body" class:details-open={panelDetails}>{@render detailContent(tx)}</div>
+		</div>
+	</aside>
+{/if}
+{#if reviewState.open}
+	<TxReview txs={reviewList} title={reviewMonth ? formatMonth(reviewMonth).toLowerCase() : 'période choisie'} label={shownLabel} markLabel={displayLabel} catOf={catOfTx} marks={reviewMarks} setCategory={categorySetter} saveNote={reviewNote} canHide={reviewCanHide} toggleBudget={toggleInternal} onClose={() => (reviewState.open = false)} />
+{/if}
+{#if showRail}<DateRail rows={sorted} from={(page - 1) * PAGE_SIZE} to={(page - 1) * PAGE_SIZE + paginated.length} onJump={jumpTo} />{/if}
 
 <!-- Column remapping modal (exotic CSV / XLSX) -->
 {#if mapper}
@@ -3787,7 +5165,304 @@
 	/>
 {/if}
 
+
+
 <style>
+	/* Transactions polish (#312) */
+	.filter-pill.input-surface {
+		border-radius: 999px;
+		padding-top: 0.3rem;
+		padding-bottom: 0.3rem;
+		font-size: 12px;
+		background-color: transparent;
+		color: var(--text-2);
+	}
+	.filter-pill.input-surface.on {
+		border-color: var(--accent);
+		background-color: var(--accent-soft);
+		color: var(--accent);
+		font-weight: 500;
+	}
+	.amt-big {
+		font-weight: 550;
+	}
+	/* Calm amounts (#348): debits in a softer ink, 100 € and more in full ink, credits in the accent */
+	.amt-cell {
+		font-weight: 450;
+	}
+	.amt-cell.text-debit {
+		color: color-mix(in srgb, var(--debit) 68%, var(--surface));
+	}
+	.amt-cell.text-debit.amt-big {
+		color: var(--debit);
+	}
+	.amt-cell.text-accent {
+		font-weight: 550;
+	}
+	/* Label cell capped (#345): category and amount follow it, the free space goes to the actions */
+		.lbl-cell {
+		width: 100%;
+		max-width: 0;
+	}
+	/* Label line (#347, #349): regular weight, chips beside the text, dotted leader to the next column */
+	.lbl {
+		display: flex;
+		align-items: center;
+		min-width: 0;
+		overflow: hidden;
+		white-space: nowrap;
+		font-weight: 450;
+	}
+	.lbl > :global(*) {
+		flex-shrink: 0;
+	}
+	.lbl > .lbl-text {
+		flex-shrink: 1;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.lbl > .leader {
+		flex: 1 1 0.5rem;
+		min-width: 0.5rem;
+		margin-left: 0.6rem;
+		transform: translateY(4px);
+		border-bottom: 1.5px dotted transparent;
+	}
+	/* The note on the label's line, muted: it only takes the room the label leaves free and fades out
+	   at its end, so a squeezed note never leaves a stray letter */
+	.lbl > .lbl-note {
+		flex: 1000 1 0;
+		min-width: 0;
+		max-width: max-content;
+		overflow: hidden;
+		mask-image: linear-gradient(to left, transparent, #000 1.25rem);
+		font-size: 11px;
+		font-weight: 400;
+		color: var(--text-2);
+	}
+	.lbl-note > span {
+		padding: 0 1.25rem 0 0.6rem;
+	}
+	.lbl > .lbl-note + .leader {
+		margin-left: 0;
+	}
+	/* One row height: every cell holds one line of at most --tx-line, so a marker, a note or a
+	   category never makes a row taller; the day gap is a row of its own (.day-sep) */
+	.rows.calm {
+		--tx-line: 24px;
+	}
+	.rows.calm > tr.row {
+		height: calc(var(--tx-line) + 2 * var(--row-py) + 1px);
+	}
+	.rows.calm > tr.row :is(.mark-wrap, .quick-actions) {
+		display: flex;
+	}
+	.rows.calm > tr.row .quick-actions {
+		justify-content: flex-end;
+	}
+	.rows.calm > tr.row:focus-visible {
+		outline-offset: -2px;
+	}
+	.rows.calm > tr.day-sep > td {
+		height: 7px;
+		padding: 0;
+	}
+	@media (min-width: 768px) {
+		:global(html[data-compact-rows]) .rows.calm {
+			--tx-line: 20px;
+		}
+		:global(html[data-compact-rows]) .rows.calm > tr.day-sep > td {
+			height: 6px;
+			box-shadow: inset 0 -1px 0 var(--border-subtle);
+		}
+		:global(html[data-compact-rows]) .rows.calm .qa {
+			height: 20px;
+		}
+	}
+	.rows.calm > tr.row .cat-field {
+		height: var(--tx-line);
+		min-height: 0;
+		padding-top: 0;
+		padding-bottom: 0;
+	}
+	.rows.calm > tr.row span.cat-field {
+		line-height: calc(var(--tx-line) - 2px);
+	}
+	/* Category control wide enough for the longest label (« Épargne & transferts ») */
+	.cat-field {
+		width: 10rem;
+	}
+	/* In-row markers (Portage, via PayPal, à rapprocher, × 4…): quiet small capitals instead of pills,
+	   grey for information, amber for what needs a look, accent for good news; a clickable one is
+	   underlined with dots */
+	.rows > tr.row :global(.chip) {
+		gap: 0.25em;
+		padding: 0;
+		border: 0;
+		border-radius: 0;
+		background: none;
+		font-size: 11.5px;
+		font-weight: 500;
+		font-variant: all-small-caps;
+		font-variant-numeric: tabular-nums;
+		letter-spacing: 0.04em;
+		line-height: 1;
+		color: var(--text-2);
+	}
+	.rows > tr.row :global(.chip-amber) {
+		color: var(--amber);
+	}
+	.rows > tr.row :global(.chip-accent) {
+		color: var(--accent);
+	}
+	.rows > tr.row :global(button.chip) {
+		text-decoration: underline dotted color-mix(in srgb, currentColor 50%, transparent);
+		text-underline-offset: 3px;
+	}
+	.rows > tr.row :global(button.chip:hover) {
+		text-decoration-color: currentColor;
+	}
+	.rows > tr.row :global(button.chip:active) {
+		transform: none;
+	}
+	/* Reading ruler (#349): the current row as a soft band, its leader drawn */
+	.rows.ruler > tr.row:hover,
+	.rows.ruler > tr.row.row-cursor {
+		background-color: color-mix(in srgb, var(--accent) 5%, var(--surface));
+	}
+	.rows.ruler > tr.row:hover .leader,
+	.rows.ruler > tr.row.row-cursor .leader {
+		border-bottom-color: color-mix(in srgb, var(--accent) 45%, transparent);
+	}
+	.amt-small {
+		opacity: 0.55;
+	}
+	.quick-actions {
+		display: inline-flex;
+		gap: 2px;
+		opacity: 0;
+		transition: opacity var(--motion-fast, 120ms) ease;
+	}
+	:global(.row:hover) .quick-actions,
+	.quick-actions:focus-within {
+		opacity: 1;
+	}
+	.qa {
+		display: grid;
+		place-items: center;
+		width: 24px;
+		height: 24px;
+		border-radius: 6px;
+		color: var(--text-secondary);
+		cursor: pointer;
+	}
+	.qa:hover {
+		color: var(--accent);
+		background-color: var(--accent-soft);
+	}
+	.qa-danger:hover {
+		color: var(--amber);
+		background-color: var(--amber-soft, var(--surface-2));
+	}
+	.op-cols.with-side {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(15rem, 20rem);
+		column-gap: 28px;
+	}
+	.op-detail:has(.op-cols.with-side) {
+		width: min(100%, 66rem);
+	}
+	.op-side {
+		margin-top: 10px;
+		padding-left: 20px;
+		border-left: 1px solid var(--border-subtle);
+	}
+	@media (max-width: 900px) {
+		.op-cols.with-side {
+			grid-template-columns: minmax(0, 1fr);
+		}
+		.op-side {
+			padding-left: 0;
+			border-left: 0;
+		}
+	}
+	/* Display settings (#311) */
+	.cat-text select.input-surface,
+	.cat-text span.input-surface {
+		appearance: none;
+		-webkit-appearance: none;
+		padding-left: 1rem;
+		border-color: transparent;
+		background-color: transparent;
+		background-image: radial-gradient(circle at 0.35rem 50%, var(--cat-color) 0.2rem, transparent 0.24rem);
+		background-repeat: no-repeat;
+		background-position: 0 50%;
+		background-size: auto;
+		box-shadow: none;
+		color: var(--text);
+	}
+	.cat-text span.input-surface {
+		color: var(--text-secondary);
+	}
+	/* Hovered row: the category stays text, a caret says it opens a list (no box) */
+	.cat-text select.input-surface {
+		padding-right: 1.1rem;
+		background-image:
+			radial-gradient(circle at 0.35rem 50%, var(--cat-color) 0.2rem, transparent 0.24rem),
+			url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M2 3.5l3 3 3-3' fill='none' stroke='%238a8f98' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+		background-position:
+			0 50%,
+			right 0.25rem center;
+		background-size:
+			auto,
+			0 0;
+	}
+	:global(.row:hover) .cat-text select.input-surface,
+	.cat-text select.input-surface:focus-visible {
+		background-size:
+			auto,
+			10px 10px;
+	}
+	.cat-text select.input-surface:hover,
+	.cat-text select.input-surface:focus-visible {
+		color: var(--accent);
+		border-color: transparent;
+		background-color: transparent;
+		box-shadow: none;
+	}
+	.cat-text select.input-surface:focus-visible {
+		outline: 2px solid color-mix(in srgb, var(--accent) 40%, transparent);
+		outline-offset: 1px;
+	}
+	.day-head td {
+		border-top: 0;
+	}
+	.day-name {
+		display: inline-block;
+		font-size: 12px;
+		font-weight: 600;
+		color: var(--text);
+	}
+	.day-name::first-letter {
+		text-transform: uppercase;
+	}
+	.day-rule {
+		flex: 1;
+		align-self: center;
+		height: 1px;
+		background-color: var(--border-subtle);
+	}
+	.display-pop {
+		box-shadow: var(--shadow-soft);
+	}
+	/* Searched text inside a label: a soft accent background, the type unchanged */
+	.search-hit {
+		border-radius: 2px;
+		background-color: var(--accent-soft);
+		color: inherit;
+	}
+
 	/* Long press on a row starts a selection: no system callout on it */
 	.no-callout {
 		-webkit-touch-callout: none;
@@ -3796,6 +5471,9 @@
 	/* Checked row / card (bulk edit) */
 	.row-selected {
 		background-color: var(--accent-soft);
+	}
+	.row-ai {
+		box-shadow: inset 2px 0 0 var(--accent);
 	}
 	.card-selected {
 		border-color: var(--accent);
@@ -3904,18 +5582,77 @@
 		padding: 2px 4px;
 		font-size: 11px;
 		font-weight: 500;
-		color: var(--accent-2);
-		cursor: pointer;
 	}
 	.op-danger:hover {
 		text-decoration: underline;
 		text-underline-offset: 3px;
 	}
 	.op-tech {
-		margin-top: 6px;
-		font-size: 11px;
-		color: var(--text-2);
+		margin-top: 8px;
+		font-size: 10.5px;
+		color: var(--text-3, var(--text-2));
 		overflow-wrap: anywhere;
+	}
+	.op-tech:empty {
+		display: none;
+	}
+	/* Unfolded operation (#311): a sheet on the surface, edged with its category colour, quiet fields
+	   that frame themselves on hover and focus, actions as pills. */
+	.detail-row > .detail-cell {
+		padding: 10px 20px 14px 56px;
+		background-color: var(--surface);
+		box-shadow: inset 3px 0 0 var(--cat-color, var(--accent));
+		border-top: 0;
+	}
+	.op-detail {
+		width: min(100%, 46rem);
+	}
+	.op-detail .op-label {
+		color: var(--text-3, var(--text-2));
+	}
+	.op-detail .op-field.input-surface,
+	.op-detail input.input-surface {
+		border-color: transparent;
+		background-color: var(--surface-2);
+		box-shadow: none;
+		transition:
+			border-color var(--motion-fast, 120ms) ease,
+			background-color var(--motion-fast, 120ms) ease;
+	}
+	.op-detail .op-field.input-surface:hover,
+	.op-detail input.input-surface:hover {
+		border-color: var(--hairline);
+	}
+	.op-detail .op-field.input-surface:focus,
+	.op-detail input.input-surface:focus {
+		border-color: var(--accent);
+		background-color: var(--surface);
+	}
+	.op-detail input.input-surface::placeholder {
+		color: var(--text-3, var(--text-2));
+		opacity: 0.7;
+	}
+	.op-detail .op-actions {
+		gap: 6px;
+		border-top-color: var(--border-subtle);
+	}
+	.op-detail .op-actions :global(.btn) {
+		border: 0;
+		border-radius: 999px;
+		padding: 3px 11px;
+		font-size: 11.5px;
+		font-weight: 500;
+		background-color: var(--surface-2);
+		color: var(--text-2);
+		box-shadow: none;
+	}
+	.op-detail .op-actions :global(.btn:hover) {
+		background-color: var(--accent-soft);
+		color: var(--accent);
+	}
+	.op-detail .op-actions :global(.btn-primary) {
+		background-color: var(--accent);
+		color: var(--surface);
 	}
 	/* Refund section (RefundControl) in the detail. Among the actions, its « À rembourser… » button is one
 	   more small button: its box goes, its hint moves to the tooltip, its form takes a line of its own. On
@@ -4105,5 +5842,558 @@
 	}
 	.cal-bar-max {
 		background-color: var(--accent);
+	}
+	.omni {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 4px;
+		min-height: 2rem;
+		padding-top: 2px;
+		padding-bottom: 2px;
+		cursor: text;
+	}
+	.omni:focus-within,
+	.omni.active {
+		border-color: var(--accent);
+	}
+	.omni-input {
+		flex: 1;
+		min-width: 8rem;
+		padding: 2px 4px;
+		border: 0;
+		outline: none;
+		background: transparent;
+		font: inherit;
+		color: inherit;
+	}
+	.omni-chip {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		padding: 1px 7px;
+		border-radius: 999px;
+		font-size: 11.5px;
+		color: var(--accent);
+		background-color: var(--accent-soft);
+		cursor: pointer;
+	}
+	.omni-dot {
+		width: 7px;
+		height: 7px;
+		flex-shrink: 0;
+		border-radius: 50%;
+	}
+	.omni-help {
+		display: grid;
+		flex-shrink: 0;
+		width: 16px;
+		height: 16px;
+		place-items: center;
+		border: 1px solid var(--hairline);
+		border-radius: 50%;
+		font-size: 10px;
+		color: var(--text-secondary);
+		cursor: help;
+	}
+	.suggest-group,
+	.add-group {
+		padding: 0.35rem 0.75rem 0.15rem;
+		font-size: 10px;
+		letter-spacing: 0.05em;
+		text-transform: uppercase;
+		color: var(--text-secondary);
+	}
+	.add-group {
+		padding: 0.5rem 0 0.25rem;
+	}
+	.add-group:first-child {
+		padding-top: 0;
+	}
+	.suggest-item {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		width: 100%;
+		padding: 0.3rem 0.75rem;
+		font-size: 12.5px;
+		text-align: left;
+		cursor: pointer;
+	}
+	.suggest-item.on {
+		background-color: var(--accent-soft);
+	}
+	.add-grid {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 2px;
+	}
+	.add-list {
+		display: grid;
+		gap: 2px;
+	}
+	.add-item {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		min-width: 0;
+		padding: 0.25rem 0.45rem;
+		border-radius: 6px;
+		font-size: 12px;
+		text-align: left;
+		cursor: pointer;
+	}
+	.add-item:hover {
+		background-color: var(--surface-hover, var(--surface-2));
+	}
+	.add-item.on {
+		color: var(--accent);
+		background-color: var(--accent-soft);
+	}
+	.quick-pills {
+		display: inline-flex;
+		flex-wrap: wrap;
+		gap: 4px;
+	}
+	.qp {
+		padding: 0.15rem 0.6rem;
+		border: 1px solid var(--hairline);
+		border-radius: 999px;
+		font-size: 11.5px;
+		color: var(--text-secondary);
+		cursor: pointer;
+	}
+	.qp:hover {
+		color: var(--text);
+	}
+	.qp-saved {
+		display: inline-flex;
+		align-items: center;
+		border: 1px solid var(--hairline);
+		border-radius: 999px;
+		font-size: 11.5px;
+		color: var(--text-secondary);
+	}
+	.qp-saved.on {
+		color: var(--accent);
+		border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+		background-color: var(--accent-soft);
+	}
+	.qp-main {
+		padding: 0.15rem 0.2rem 0.15rem 0.6rem;
+		cursor: pointer;
+	}
+	.qp-x {
+		padding: 0 0.45rem 0 0.25rem;
+		opacity: 0;
+		cursor: pointer;
+	}
+	.qp-saved:hover .qp-x,
+	.qp-x:focus-visible {
+		opacity: 1;
+	}
+	.qp.on {
+		color: var(--accent);
+		border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+		background-color: var(--accent-soft);
+	}
+	.up-toggle {
+		display: flex;
+		flex-shrink: 0;
+		align-items: center;
+		gap: 0.5rem;
+		align-self: stretch;
+		padding: 0 1rem 0 0.75rem;
+		border-left: 1px solid var(--border-subtle);
+		font-size: 12px;
+		white-space: nowrap;
+		cursor: pointer;
+	}
+	.up-toggle:hover {
+		background-color: color-mix(in srgb, var(--accent) 6%, transparent);
+	}
+	.up-toggle:focus-visible {
+		outline: 2px solid var(--accent);
+		outline-offset: -2px;
+	}
+	.up-hatch {
+		width: 10px;
+		height: 10px;
+		border-radius: 2px;
+		background: var(--chart-ahead);
+	}
+	.entry-line:has(:global(input:not(:placeholder-shown))) .up-count {
+		display: none;
+	}
+	:global(.tx-head .page-tools) {
+		flex: 1 1 20rem;
+		min-width: 0;
+	}
+	.head-strip {
+		flex: 1 1 12rem;
+		order: -1;
+		min-width: 0;
+		max-width: 46rem;
+		margin-bottom: -4px;
+	}
+	.up-row {
+		color: var(--text-secondary);
+		font-style: italic;
+	}
+	.up-row:last-child,
+	.up-row:has(+ tr:not(.up-row)) {
+		border-bottom: 1px solid var(--hairline);
+	}
+	.lock-mark {
+		display: inline-block;
+		margin-right: 4px;
+		vertical-align: -1px;
+		color: var(--text-secondary);
+	}
+	.qa.qa-on {
+		color: var(--accent);
+	}
+	.split-cat {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		padding: 0.15rem 0.4rem;
+		font-size: 12px;
+		text-align: left;
+		cursor: pointer;
+	}
+	.split-cat::before {
+		content: '';
+		flex-shrink: 0;
+		width: 7px;
+		height: 7px;
+		border-radius: 50%;
+		background-color: var(--cat-color);
+	}
+	.split-n {
+		flex-shrink: 0;
+		font-size: 10.5px;
+		color: var(--text-secondary);
+	}
+	/* Category as text: a split operation lines its dot and text up with the selects above and below */
+	.cat-text .split-cat {
+		gap: 4px;
+		padding: 0 8px 0 1rem;
+		border: 1px solid transparent;
+		border-radius: 8px;
+		background-image: radial-gradient(circle at 0.35rem 50%, var(--cat-color) 0.2rem, transparent 0.24rem);
+		background-repeat: no-repeat;
+	}
+	.cat-text .split-cat::before {
+		display: none;
+	}
+	:global(.row:hover) .cat-text .split-cat:hover {
+		color: var(--accent);
+	}
+		/* Header fold (#362): the search bar stays, the month strip becomes a band that unfolds on hover */
+	.fold-mark {
+		height: 1px;
+		margin-top: -1px;
+	}
+	.fold-wrap {
+		position: absolute;
+		top: 100%;
+		left: 0;
+		right: 0;
+	}
+	.fold-band {
+		display: flex;
+		align-items: flex-end;
+		gap: 1px;
+		width: 100%;
+		height: 8px;
+		padding: 0 0.75rem;
+		background-color: var(--bg);
+		cursor: pointer;
+	}
+	.fold-band span {
+		flex: 1;
+		min-height: 1px;
+		background-color: var(--text-2, var(--text-secondary));
+		opacity: 0.45;
+	}
+	.fold-band span.off {
+		opacity: 0.15;
+	}
+	.fold-pop {
+		display: none;
+		position: absolute;
+		top: 100%;
+		left: 0;
+		right: 0;
+		padding: 0.5rem 0.75rem;
+	}
+	.fold-wrap:hover .fold-pop,
+	.fold-wrap:focus-within .fold-pop {
+		display: block;
+	}
+	@media (min-width: 1024px) {
+		.tx-search {
+			position: sticky;
+			top: var(--top-offset, 0px);
+			z-index: 25;
+		}
+		.bulk-bar {
+			top: calc(var(--top-offset, 0px) + var(--tx-search-h, 0px) + 14px);
+		}
+		.list-anchor,
+		#tx-list :global(.rows > tr) {
+			scroll-margin-top: calc(var(--top-offset, 0px) + var(--tx-search-h, 0px) + 14px);
+		}
+	}
+	/* Operation panel (#354–#356) */
+	:global(body.tx-panel-open .app-main) {
+		padding-right: 24.5rem;
+	}
+	/* The list gives room and takes it back at the pace of the panel, both ways (before: a quick
+	   squeeze on opening and a jump on closing, with a panel that popped in) */
+	@media (prefers-reduced-motion: no-preference) {
+		:global(body.tx-panel-page .app-main) {
+			transition: padding-right 170ms cubic-bezier(0.55, 0.06, 0.68, 0.19);
+		}
+		:global(body.tx-panel-page.tx-panel-open .app-main) {
+			transition: padding-right 220ms cubic-bezier(0.22, 0.61, 0.36, 1);
+		}
+		.tx-panel-swap.swap-a {
+			animation: tx-panel-settle-a 160ms cubic-bezier(0.22, 0.61, 0.36, 1);
+		}
+		.tx-panel-swap.swap-b {
+			animation: tx-panel-settle-b 160ms cubic-bezier(0.22, 0.61, 0.36, 1);
+		}
+		.rows > tr.row {
+			transition: background-color 140ms ease, box-shadow 140ms ease;
+		}
+	}
+	@keyframes tx-panel-settle-a {
+		from {
+			opacity: 0.4;
+			transform: translateY(4px);
+		}
+	}
+	@keyframes tx-panel-settle-b {
+		from {
+			opacity: 0.4;
+			transform: translateY(4px);
+		}
+	}
+	.tx-panel {
+		position: fixed;
+				top: var(--top-offset, 0px);
+		right: 0;
+		bottom: 0;
+		z-index: 29;
+		width: 24rem;
+		overflow-y: auto;
+		padding: 0.6rem 1.1rem 1.5rem;
+		border-left: 1px solid var(--hairline);
+		background-color: var(--surface);
+		box-shadow: var(--shadow-soft);
+		font-size: 12.5px;
+	}
+	.tx-panel-top {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		margin-bottom: 0.6rem;
+	}
+	.tx-panel-x {
+		font-size: 20px;
+		line-height: 1;
+		color: var(--text-2, var(--text-secondary));
+		cursor: pointer;
+	}
+	.id-card {
+		padding-bottom: 0.8rem;
+		border-bottom: 1px solid var(--border-subtle);
+	}
+	.id-name {
+		font-family: var(--font-serif, inherit);
+		font-size: 19px;
+		line-height: 1.2;
+		overflow-wrap: anywhere;
+	}
+	.id-amount {
+		font-size: 19px;
+		font-weight: 550;
+		white-space: nowrap;
+	}
+	.id-cat.cat-text select.input-surface {
+		background-size:
+			auto,
+			10px 10px;
+	}
+	.smart {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+		padding: 0.7rem 0;
+		border-bottom: 1px solid var(--border-subtle);
+	}
+	.smart-btn {
+		padding: 0.2rem 0.55rem;
+		border: 1px solid var(--hairline);
+		border-radius: 6px;
+		font-size: 12px;
+		color: var(--text-2, var(--text-secondary));
+		cursor: pointer;
+	}
+	.smart-btn:hover {
+		color: var(--text);
+		border-color: var(--text-2, var(--text-secondary));
+	}
+	.smart-btn.danger {
+		color: var(--amber);
+	}
+	.tx-panel-body {
+		padding-top: 0.4rem;
+	}
+		.tx-panel-body :global(.op-detail) {
+		display: flex;
+		flex-direction: column;
+	}
+	.tx-panel-body:not(.details-open) :global(:is(.op-head, .op-more, .op-tech)) {
+		display: none;
+	}
+	.tx-panel-body :global(.op-more-toggle) {
+		order: 9;
+		align-self: flex-start;
+		margin-top: 0.6rem;
+		cursor: pointer;
+	}
+	.tx-panel-body :global(.op-head) {
+		order: 10;
+		margin-top: 0.4rem;
+	}
+	.tx-panel-body :global(.op-head .chip) {
+		height: auto;
+	}
+	.tx-panel-body :global(.op-head .chip .truncate) {
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+	.tx-panel-body :global(.op-tech) {
+		order: 11;
+	}
+	.tx-panel-body :global(.op-cols) {
+		display: block;
+	}
+	.tx-panel-body :global(.op-side),
+	.tx-panel-body :global(.op-phone) {
+		display: none;
+	}
+	.tx-panel-body :global(.op-grid) {
+		grid-template-columns: 6.5rem minmax(0, 1fr);
+	}
+	.tx-panel-body :global(.op-field.input-surface),
+	.tx-panel-body :global(input.input-surface) {
+		border-color: transparent;
+		background-color: transparent;
+		box-shadow: none;
+	}
+	.tx-panel-body :global(.op-field.input-surface:hover),
+	.tx-panel-body :global(input.input-surface:hover),
+	.tx-panel-body :global(input.input-surface:focus) {
+		border-color: var(--hairline);
+	}
+	.tx-panel-body :global(.op-actions .btn) {
+		border-color: transparent;
+		background-color: transparent;
+		color: var(--text-2, var(--text-secondary));
+		padding-inline: 0.35rem;
+	}
+	.tx-panel-body :global(.op-actions .btn:hover) {
+		color: var(--text);
+		text-decoration: underline;
+	}
+	/* Panel open: the list keeps date, label, category and amount in the room left */
+	:global(body.tx-panel-open) table {
+		min-width: 0;
+	}
+	:global(body.tx-panel-open) .cat-text .meta-xs,
+	:global(body.tx-panel-open) .rows > tr.row > td.quick-cell > .quick-actions {
+		display: none;
+	}
+	:global(body.tx-panel-open) .quick-cell,
+	:global(body.tx-panel-open) th[aria-label='Actions'] {
+		width: 0;
+		padding: 0;
+	}
+	.rows > tr.row.row-open {
+		background-color: color-mix(in srgb, var(--accent) 10%, var(--surface));
+		box-shadow: inset 2px 0 0 var(--accent);
+	}
+	.rows > tr.row.off-month {
+		opacity: 0.55;
+		transition: opacity var(--motion-fast, 120ms) ease;
+	}
+	.rows > tr.row.off-month:hover,
+	.rows > tr.row.off-month.row-cursor,
+	.rows > tr.row.off-month.row-selected {
+		opacity: 1;
+	}
+	.mark-wrap {
+		position: relative;
+		display: inline-block;
+	}
+	.pay-badge {
+		position: absolute;
+		right: -5px;
+		bottom: -4px;
+		display: grid;
+		width: 14px;
+		height: 14px;
+		place-items: center;
+		border: 1px solid var(--hairline);
+		border-radius: 50%;
+		color: var(--text-secondary);
+		background-color: var(--surface);
+		cursor: pointer;
+	}
+	/* Compact rows draw the mark as a dot: the glyph sits beside it */
+	:global(html[data-compact-rows]) .mark-wrap {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+	}
+	:global(html[data-compact-rows]) .mark-wrap .pay-badge {
+		position: static;
+		width: auto;
+		height: auto;
+		border: 0;
+		background: none;
+	}
+	.pay-badge:hover,
+	.pay-badge.on {
+		color: var(--accent);
+		border-color: var(--accent);
+	}
+	tr.row-fresh > td:first-child {
+		box-shadow: inset 2px 0 0 var(--accent);
+	}
+	.fresh-dot {
+		display: inline-block;
+		width: 6px;
+		height: 6px;
+		margin-right: 4px;
+		border-radius: 50%;
+		background-color: var(--accent);
+	}
+	.rec-mark {
+		display: inline-block;
+		font-size: 11px;
+		color: var(--text-secondary);
+		cursor: help;
+	}
+	.rec-mark.rec-step {
+		color: var(--amber);
+	}
+	.end-bal {
+		padding-left: 0.5rem;
+		border-left: 1px solid var(--hairline);
 	}
 </style>

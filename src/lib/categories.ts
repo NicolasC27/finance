@@ -2,10 +2,12 @@ import type { Category, CategoryId, Transaction } from './types';
 import { normalizeHeader } from './csvCore';
 import { merchantKey, keyIncludesKeyword, rawLabelKey } from './merchant';
 import { merchantDictFor } from './merchantDict';
-import { subDictCategoryFor, subMerchantDictFor, TOTAL_TOKENS } from './subDict';
+import { CESU_LABEL, subDictCategoryFor, subMerchantDictFor, TOTAL_TOKENS } from './subDict';
 import { flowKind } from './flow';
 import { persistJson } from './storage';
 import { isWealthLine } from './scope';
+import { categoryTone } from './color';
+import { viaShopOf } from './viaShop';
 
 /** Categories, classification and override persistence. */
 
@@ -18,7 +20,7 @@ export const RULES_KEY = 'budget:cat-rules';
 // threshold — identity is also carried by the labels (legends, cards).
 // Default keywords now live in merchantDict.ts (MERCHANT_DICT, single source) —
 // no more `keywords` per category.
-export const CATEGORIES: Category[] = [
+const BASE: Category[] = [
 	{ id: 'alimentation', label: 'Alimentation', color: '#c77f3e' },
 	{ id: 'logement', label: 'Logement', color: '#7aa14e' },
 	{ id: 'energie', label: 'Énergie', color: '#a9912b' },
@@ -39,7 +41,37 @@ export const CATEGORIES: Category[] = [
 	{ id: 'autre', label: 'Autre', color: '#8a857a' }
 ];
 
+type PaletteMode = 'light' | 'dark' | 'base';
+let paletteMode: PaletteMode = 'base';
+/** Hook of categories.svelte.ts: read a signal so a `$derived` that reads a colour follows the palette. */
+let trackPalette: () => void = () => {};
+const TONED: Record<Exclude<PaletteMode, 'base'>, Map<CategoryId, string>> = {
+	light: new Map(BASE.map((c) => [c.id, categoryTone(c.color, 'light')])),
+	dark: new Map(BASE.map((c) => [c.id, categoryTone(c.color, 'dark')]))
+};
+
+/**
+ * Categories with their colour toned for the theme in use (color.ts categoryTone): `color` is a
+ * getter, so every reader sees the same tone and, in a reactive context, follows the palette
+ * change (categories.svelte.ts installs the tracker). The tests keep the base palette.
+ */
+export const CATEGORIES: Category[] = BASE.map((c) => ({
+	id: c.id,
+	label: c.label,
+	get color() {
+		trackPalette();
+		return paletteMode === 'base' ? c.color : TONED[paletteMode].get(c.id)!;
+	}
+}));
+
+/** Sets the palette; `track` is read in each colour getter (a `$state` read in categories.svelte.ts). */
+export function setCategoryPalette(mode: PaletteMode, track?: () => void): void {
+	paletteMode = mode;
+	if (track) trackPalette = track;
+}
+
 const CATEGORY_BY_ID = new Map(CATEGORIES.map((c) => [c.id, c]));
+
 
 export function getCategory(id: CategoryId): Category {
 	return CATEGORY_BY_ID.get(id) ?? CATEGORY_BY_ID.get('autre')!;
@@ -98,6 +130,35 @@ export function assignDupIndexes(batch: Transaction[]): Transaction[] {
 	});
 }
 
+/**
+ * Same operation on two accounts of one export kind (#303): a batch row whose key is already held by
+ * a stored row of the same source but another account gets its own rank, derived from its account,
+ * so it is imported instead of being taken for a duplicate; importing the file again gives the same
+ * rank. A row already stored for this account under another rank (a multi-account export ranks the
+ * accounts by batch order) takes that rank back. Rows of different sources (a CSV and an XLSX of the
+ * same account, whose account ids differ) still meet as duplicates, and no stored key changes.
+ */
+export function separateAccounts(batch: readonly Transaction[], stored: readonly Transaction[]): Transaction[] {
+	if (!batch.some((t) => t.account)) return [...batch];
+	const byKey = new Map(stored.map((t) => [txKey(t), t]));
+	const operationOf = (t: Transaction) => `${txKey({ ...t, dup_index: 0 })}|${t.account}|${t.source}`;
+	const own = new Map<string, Transaction[]>();
+	for (const t of stored) own.set(operationOf(t), [...(own.get(operationOf(t)) ?? []), t]);
+	const met = new Map<string, number>();
+	return batch.map((tx) => {
+		const other = byKey.get(txKey(tx));
+		if (!other || !tx.account || !other.account || other.account === tx.account || other.source !== tx.source) return tx;
+		const operation = operationOf(tx);
+		const n = met.get(operation) ?? 0;
+		met.set(operation, n + 1);
+		const known = own.get(operation)?.[n];
+		if (known) return { ...tx, dup_index: known.dup_index ?? 0 };
+		let h = 0;
+		for (let i = 0; i < tx.account.length; i++) h = (h * 31 + tx.account.charCodeAt(i)) % 9000;
+		return { ...tx, dup_index: (tx.dup_index ?? 0) + 1000 + h };
+	});
+}
+
 // ---------- Learned categorisation rules (`budget:cat-rules`) ----------
 
 /** Learned rule: keyword (normalised upper-case label) → category. */
@@ -105,6 +166,8 @@ export interface CatRule {
 	keyword: string;
 	categoryId: CategoryId;
 	createdAt: number;
+	/** Subcategory the rule also sets (one of its category's), absent when the usual detection decides. */
+	subId?: string;
 }
 
 /** Persisted content: rules + keywords the user declined. */
@@ -119,6 +182,11 @@ export interface CatRuleStore {
 const RULES_VERSION = 10;
 
 let ruleStoreCache: CatRuleStore | null = null;
+
+/** Forgets the rules read so far: the next read takes them from the storage again (undo). */
+export function forgetCatRuleCache(): void {
+	ruleStoreCache = null;
+}
 
 /**
  * Reads the rule store (memoised; { rules: [], dismissed: [] } when missing or
@@ -244,6 +312,10 @@ const BANK_CATEGORY_MAP: Record<string, CategoryId> = {
 
 /** Refinements by bank subcategory (take priority over the category). */
 const BANK_SUBCATEGORY_MAP: Record<string, CategoryId> = {
+	'energies eau': 'energie',
+	energies: 'energie',
+	electricite: 'energie',
+	gaz: 'energie',
 	'snacks repas au travail': 'alimentation',
 	'grande surface': 'alimentation',
 	'petit commercant': 'alimentation',
@@ -376,7 +448,7 @@ export function categorize(
 	const rule = tx.virtual_category ? undefined : ruleFor(tx, rules ?? loadCatRuleStore().rules);
 	if (rule) return wealth && rule.categoryId === 'vacances' ? 'epargne' : rule.categoryId;
 
-	const base = baseCategory(tx, merchantMap);
+	const base = baseCategory(viaShopOf(tx) ?? tx, merchantMap);
 	if (VACATION_ELIGIBLE.has(base) && (base !== 'voiture' || isTripCarExpense(tx)) && !wealth && !isCashWriteOff(tx) && !FIXED_CHARGE_RE.test(tx.remittance_information.join(' ').trim()) && vacationPredicate?.(tx)) return 'vacances';
 	return base;
 }
@@ -462,6 +534,8 @@ function computeBaseCategory(tx: Transaction, merchantMap?: MerchantCategoryMap)
 
 	const voted = merchantMap?.get(mKey);
 	if (voted) return voted;
+
+	if (CESU_LABEL.test(raw)) return 'logement';
 
 	const dict = merchantDictFor(mKey, raw) ?? subDictCategoryFor(mKey, raw);
 	if (dict && dict !== 'revenus') {

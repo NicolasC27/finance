@@ -158,9 +158,22 @@ export function formatDateShort(iso: string, year = new Date().getFullYear()): s
 	return Number.isNaN(d.getTime()) ? iso : dayMonthFmt.format(d);
 }
 
-/** "2026-07" → "Juillet 2026" (capitalised); unreadable key → « — ». */
+/** Pay period key (`start_end`, ISO days): the budget month when it runs from payday to payday (period.ts). */
+export const PAY_PERIOD_RE = /^(\d{4}-\d{2}-\d{2})_(\d{4}-\d{2}-\d{2})$/;
+
+const payDayFmt = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'short' });
+
+/** "2026-10-29" → "29 oct." (pay period labels). */
+export function formatPayDay(iso: string): string {
+	return payDayFmt.format(new Date(`${iso}T12:00:00`));
+}
+
+/** "2026-07" → "Juillet 2026" (capitalised); a pay period key → « Paie du 29 oct. »; unreadable key → « — ». */
 export function formatMonth(monthKey: string): string {
-	if (!/^\d{4}-\d{2}$/.test(monthKey)) return monthKey || '—';
+	if (!/^\d{4}-\d{2}$/.test(monthKey)) {
+		const range = PAY_PERIOD_RE.exec(monthKey);
+		return range ? `Paie du ${formatPayDay(range[1]!)}` : monthKey || '—';
+	}
 	const [y, m] = monthKey.split('-').map(Number);
 	const label = monthFmt.format(new Date(y!, m! - 1, 15));
 	return label.charAt(0).toUpperCase() + label.slice(1);

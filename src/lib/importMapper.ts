@@ -264,6 +264,27 @@ function shown(raw: string): string {
  *   pending and left out of wealth balances);
  * - "A catégoriser" means no bank category.
  */
+export interface RowErrorGroup {
+	reason: string;
+	lines: number[];
+}
+
+/** « Ligne 12 : libellé manquant, ligne ignorée » messages by reason (the value quoted in a message stays out of the reason); other messages come back apart. */
+export function groupRowErrors(errors: readonly string[]): { groups: RowErrorGroup[]; other: string[] } {
+	const byReason = new Map<string, number[]>();
+	const other: string[] = [];
+	for (const e of errors) {
+		const m = /^Ligne (\d+) : (.*?)(?: \(«.*»\))?(?:, ligne ignorée)?$/.exec(e);
+		if (!m) {
+			other.push(e);
+			continue;
+		}
+		const reason = m[2]!.charAt(0).toUpperCase() + m[2]!.slice(1);
+		byReason.set(reason, [...(byReason.get(reason) ?? []), Number(m[1])]);
+	}
+	return { groups: [...byReason].map(([reason, lines]) => ({ reason, lines })), other };
+}
+
 export function parseRowsWithMapping(rows: string[][], opts: MappingOptions): CsvImportResult {
 	const errors: string[] = [];
 	const transactions: Transaction[] = [];

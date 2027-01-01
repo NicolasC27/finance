@@ -116,7 +116,7 @@ export function resetAmazonMatches(): void {
 }
 
 /** Subcategory inferred from the items, served to the subcategory engine. */
-setSubcategoryHook((tx) => {
+setSubcategoryHook('amazon', (tx) => {
 	const m = amazonState.matches[txKey(tx)];
 	return m ? m.subId : undefined;
 });

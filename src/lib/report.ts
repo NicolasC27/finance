@@ -2,10 +2,13 @@ import type { CategoryId, Transaction } from './types';
 import { spendAmount } from './data';
 import { getCategory, type MerchantCategoryMap, categorize } from './categories';
 import { getSubcategory, subcategorize } from './subcategories';
-import { formatEUR, monthKeyOf } from './format';
+import { formatEUR, formatPayDay, PAY_PERIOD_RE } from './format';
 import { spendByCategory, biggestExpense, shiftMonthKey } from './insights';
-import { monthTotals, monthCutoffDay, lastFlowDate, isBudgetFlow, type CatOf } from './totals';
+import { monthTotals, monthCutoffDay, lastFlowDate, isBudgetFlow, wholeChangePct, type CatOf } from './totals';
+import { isExpenseCategory } from './flow';
+import { isMonthClosed } from './freshness';
 import { todayIso } from './forecast';
+import { inPeriod, periodDayIndex } from './period';
 
 /**
  * Monthly report: pure summary function (/rapport page). Generated verdict: teal on a surplus,
@@ -77,8 +80,8 @@ function spendBySubForMonth(
 ): Map<string, number> {
 	const out = new Map<string, number>();
 	for (const tx of confirmed) {
-		if (!isBudgetFlow(tx) || monthKeyOf(tx.booking_date) !== monthKey) continue;
-		if (upToDay && Number(tx.booking_date.slice(8, 10)) > upToDay) continue;
+		if (!isBudgetFlow(tx) || !inPeriod(monthKey, tx.booking_date)) continue;
+		if (upToDay && periodDayIndex(monthKey, tx.booking_date) > upToDay) continue;
 		const spend = spendAmount(tx, categorize(tx, overrides, undefined, merchantMap));
 		if (spend === null) continue;
 		const sub = subcategorize(tx, overrides, undefined, merchantMap);
@@ -101,15 +104,16 @@ export function buildMonthlyReport(
 	budgets: Partial<Record<CategoryId, number>>,
 	monthKey: string,
 	merchantMap?: MerchantCategoryMap,
-	today = todayIso()
+	today = todayIso(),
+	prevKeys: readonly string[] = [1, 2, 3].map((i) => shiftMonthKey(monthKey, -i))
 ): MonthlyReport | null {
 	if (!monthKey) return null;
 	const confirmed = txs.filter(isBudgetFlow);
 	const catOf: CatOf = (tx) => categorize(tx, overrides, undefined, merchantMap);
 	const cutoffDay = monthCutoffDay(monthKey, lastFlowDate(confirmed), today);
 	const current = monthFlows(confirmed, monthKey, catOf);
-	const prevKey = shiftMonthKey(monthKey, -1);
-	const hasPrev = confirmed.some((tx) => monthKeyOf(tx.booking_date) === prevKey);
+	const prevKey = prevKeys[0] ?? shiftMonthKey(monthKey, -1);
+	const hasPrev = confirmed.some((tx) => inPeriod(prevKey, tx.booking_date));
 	const previous = hasPrev ? monthFlows(confirmed, prevKey, catOf, cutoffDay) : null;
 
 	const cur = spendByCategory(confirmed, overrides, monthKey, merchantMap);
@@ -148,7 +152,7 @@ export function buildMonthlyReport(
 			};
 		});
 
-	const budgeted = Object.entries(budgets).filter(([, v]) => (v ?? 0) > 0);
+	const budgeted = Object.entries(budgets).filter(([id, v]) => (v ?? 0) > 0 && isExpenseCategory(id as CategoryId));
 	const budgetRespect =
 		budgeted.length > 0
 			? {
@@ -158,9 +162,8 @@ export function buildMonthlyReport(
 			: null;
 
 	const prevIncomes: number[] = [];
-	for (let i = 1; i <= 3; i++) {
-		const mk = shiftMonthKey(monthKey, -i);
-		if (!confirmed.some((tx) => monthKeyOf(tx.booking_date) === mk)) continue;
+	for (const mk of prevKeys.slice(0, 3)) {
+		if (!confirmed.some((tx) => inPeriod(mk, tx.booking_date))) continue;
 		prevIncomes.push(monthFlows(confirmed, mk, catOf).income);
 	}
 	const incomeAvg3 =
@@ -208,8 +211,9 @@ export function buildMonthlyReport(
 /** Month name alone ('juillet') for the phrase 'qu'en juillet'. */
 const monthNameFmt = new Intl.DateTimeFormat('fr-FR', { month: 'long' });
 
-/** '2026-07' → 'juillet' (lower case, fits after 'qu'en'). */
+/** '2026-07' → 'juillet' (lower case, fits after 'qu'en'); a pay period → 'la paie du 29 oct.'. */
 export function monthName(monthKey: string): string {
+	if (PAY_PERIOD_RE.test(monthKey)) return `la paie du ${formatPayDay(monthKey.slice(0, 10))}`;
 	const [y, m] = monthKey.split('-').map(Number);
 	return monthNameFmt.format(new Date(y!, m! - 1, 15));
 }
@@ -227,6 +231,12 @@ export interface EditorialSummary {
 	savings: number | null;
 	/** Current month: cut-off day (the change compares with the same day of the previous month). */
 	cutoffDay: number | null;
+	/** The calendar month is over: the sentence names the month, never « au N ». */
+	closed: boolean;
+	/** Month name ('octobre'), for a closed month; 'la paie du 29 oct.' for a pay period. */
+	monthName: string;
+	/** The period runs from pay to pay: the sentence says « depuis la paie du… », never « ce mois ». */
+	payPeriod: boolean;
 }
 
 /**
@@ -237,22 +247,25 @@ export interface EditorialSummary {
  * and never for a current month (salary not in yet); < 5 operations → plain sentence
  * 'Mois en cours — N opérations.'.
  */
-export function buildEditorialSummary(txs: Transaction[], monthKey: string, catOf: CatOf, today = todayIso()): EditorialSummary | null {
+export function buildEditorialSummary(txs: Transaction[], monthKey: string, catOf: CatOf, today = todayIso(), prevKey = shiftMonthKey(monthKey, -1)): EditorialSummary | null {
 	if (!monthKey) return null;
 	const confirmed = txs.filter(isBudgetFlow);
-	const count = confirmed.filter((tx) => monthKeyOf(tx.booking_date) === monthKey).length;
+	const count = confirmed.filter((tx) => inPeriod(monthKey, tx.booking_date)).length;
 	const cutoffDay = monthCutoffDay(monthKey, lastFlowDate(confirmed), today);
-	if (count < 5) return { sober: true, count, expenses: 0, variation: null, savings: null, cutoffDay };
+	const closed = isMonthClosed(monthKey, today);
+	const name = monthName(monthKey);
+	const payPeriod = PAY_PERIOD_RE.test(monthKey);
+	if (count < 5) return { sober: true, count, expenses: 0, variation: null, savings: null, cutoffDay, closed, monthName: name, payPeriod };
 
 	const current = monthFlows(confirmed, monthKey, catOf);
-	const prevKey = shiftMonthKey(monthKey, -1);
-	const hasPrev = confirmed.some((tx) => monthKeyOf(tx.booking_date) === prevKey);
+	const hasPrev = confirmed.some((tx) => inPeriod(prevKey, tx.booking_date));
 	const previous = hasPrev ? monthFlows(confirmed, prevKey, catOf, cutoffDay) : null;
 
+	const change = previous !== null && previous.expenses > 0 ? wholeChangePct(previous.expenses, current.expenses) : null;
 	const variation =
-		previous !== null && previous.expenses > 0
+		previous !== null && change !== null
 			? {
-					pct: Math.round((Math.abs(current.expenses - previous.expenses) / previous.expenses) * 100),
+					pct: Math.abs(change),
 					down: current.expenses <= previous.expenses,
 					prevMonthName: monthName(prevKey)
 				}
@@ -264,6 +277,9 @@ export function buildEditorialSummary(txs: Transaction[], monthKey: string, catO
 		expenses: current.expenses,
 		variation,
 		savings: current.net > 0 && cutoffDay === null ? current.net : null,
-		cutoffDay
+		cutoffDay,
+		closed,
+		monthName: name,
+		payPeriod
 	};
 }

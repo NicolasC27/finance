@@ -7,7 +7,8 @@ import { merchantLabel } from './merchant';
 import { isWealthLine } from './scope';
 import { monthTotals, monthCutoffDay, lastFlowDate, isBudgetFlow } from './totals';
 import { flowKind } from './flow';
-import { VARIABLE_SUBS } from './schedule';
+import { confirmedAmount, daysBetween, monthlyEquivalent, priceStep, usualDayOfMonth, VARIABLE_SUBS, type Cadence } from './schedule';
+import { todayIso } from './rangeCalendar';
 
 /**
  * Forecast engine — pure, testable functions (no state, no DOM).
@@ -21,7 +22,7 @@ import { VARIABLE_SUBS } from './schedule';
  *   R² > 0.5 → the trend explains more than half of the variance: it is applied.
  */
 
-export type Cadence = 'hebdomadaire' | 'mensuelle' | 'trimestrielle';
+export type { Cadence };
 export type Confidence = 'haute' | 'moyenne' | 'faible';
 
 export interface RecurringItem {
@@ -71,28 +72,24 @@ export interface RecurringItem {
 	 * still count in the spending forecasts).
 	 */
 	fixed: boolean;
-	/** Monthly equivalent of the expected amount (monthly = amount; quarterly ÷ 3; weekly × 52/12). */
+	/** Monthly equivalent of the expected amount (monthly = amount; quarterly ÷ 3; yearly ÷ 12; weekly × 52/12). */
 	monthly: number;
+	/** Amount of the last occurrence. */
+	lastAmount: number;
+	/** What a fixed charge costs now: the last amount once seen twice in a row, else the median (`confirmedAmount`). */
+	currentAmount: number;
+	/** First occurrence ever seen. */
+	firstDate: string;
+	/** Usual day of the month of the occurrences (monthly and longer cadences; null when weekly). */
+	usualDay: number | null;
+	/** Old price seen twice, then the new one seen twice (null otherwise). */
+	priceStep: { from: number; to: number; since: string } | null;
 }
 
 /** Direct debit / instalment: labels of recurring payment orders (SEPA, loan, membership fees). */
 const DEBIT_ORDER_RE = /^(PRLV|PRELEVEMENT|ECH(EANCE)?\s+PRET|MENSUALITE|F\s+COTIS|COTIS)/;
 /** Cash withdrawal: never a subscription, even when regular. */
-const CASH_RE = /^RETRAIT\b/;
-
-export interface CategoryForecast {
-	categoryId: CategoryId;
-	/** Monthly totals of the last 3 months (basis of the computation). */
-	monthly: number[];
-	/** 3-month moving average. */
-	average: number;
-	/** Relative trend bounded to ±20 %. */
-	trendPct: number;
-	/** Forecast = average × (1 + trendPct). */
-	expected: number;
-	low: number;
-	high: number;
-}
+export const CASH_RE = /^RETRAIT\b/;
 
 export interface GlobalForecast {
 	days: 30 | 60 | 90;
@@ -113,10 +110,7 @@ function parseIso(iso: string): Date {
 	return new Date(`${iso}T12:00:00`);
 }
 
-/** Today as local ISO (YYYY-MM-DD) — the browser's real date. */
-export function todayIso(): string {
-	return dayIso(new Date());
-}
+export { todayIso };
 
 /**
  * Forecast reference date: max(last booking_date of the dataset, today). A
@@ -128,11 +122,6 @@ export function forecastRefIso(lastDatasetIso: string): string {
 	if (!lastDatasetIso) return '';
 	const today = todayIso();
 	return lastDatasetIso > today ? lastDatasetIso : today;
-}
-
-/** Whole days between two ISO dates. */
-function daysBetween(a: string, b: string): number {
-	return Math.round((parseIso(b).getTime() - parseIso(a).getTime()) / DAY_MS);
 }
 
 /** Median of a series (sorted copy; 0 when empty). */
@@ -184,16 +173,38 @@ export function linreg(ys: number[]): { slope: number; intercept: number; r2: nu
  * operation and the recurrence never showed up.
  */
 const labelCache = new WeakMap<Transaction, string>();
+const REFERENCE_RE = /\b([A-Z]+)\d{5,}[A-Z0-9]*\b/g;
 
 export function normalizeLabel(tx: Transaction): string {
 	const hit = labelCache.get(tx);
 	if (hit !== undefined) return hit;
 	const label = normalizeLabelKey(tx.remittance_information)
-		.replace(/\b[A-Z]+\d{5,}[A-Z0-9]*\b/g, ' ')
+		.replace(REFERENCE_RE, ' ')
 		.replace(/\s+/g, ' ')
 		.trim();
 	labelCache.set(tx, label);
 	return label;
+}
+
+/** Letter prefix of the first changing reference of a label (« PRE » of « PRE001000123 »), '' when none. */
+export function referencePrefix(tx: Transaction): string {
+	return new RegExp(REFERENCE_RE.source).exec(normalizeLabelKey(tx.remittance_information))?.[1] ?? '';
+}
+
+/**
+ * One label holding several debit series told apart by their reference family (an energy supplier
+ * taking a fixed instalment « PRE… » and a variable bill « EAL… »): each family seen at least 3 times
+ * becomes its own series, keyed « <label> <prefix> »; the stray ones are dropped. A label with one
+ * family keeps its key.
+ */
+export function splitByReference(key: string, list: readonly Transaction[]): [string, Transaction[]][] {
+	const byPrefix = new Map<string, Transaction[]>();
+	for (const tx of list) {
+		const p = referencePrefix(tx);
+		byPrefix.set(p, [...(byPrefix.get(p) ?? []), tx]);
+	}
+	const families = [...byPrefix].filter(([p, txs]) => p !== '' && txs.length >= 3);
+	return families.length >= 2 ? families.map(([p, txs]) => [`${key} ${p}`, txs]) : [[key, [...list]]];
 }
 
 /** Window a recurrence is judged on: its last 13 months (old prices and pauses no longer count). */
@@ -201,12 +212,15 @@ const RECENT_DAYS = 400;
 
 /**
  * Classifies a median interval into a known cadence, ±20 % tolerance:
- * weekly 6-9 d (→ 4.8-10.8), monthly 25-35 d (→ 20-42), quarterly 80-100 d (→ 64-120).
+ * weekly 6-9 d (→ 4.8-10.8), monthly 25-35 d (→ 20-42), quarterly 80-100 d (→ 64-120);
+ * yearly only within ±15 d of a year (350-380 d): three yearly payments a year apart, never a
+ * habit that comes back now and then.
  */
-function classifyCadence(interval: number): Cadence | null {
+export function classifyCadence(interval: number): Cadence | null {
 	if (interval >= 4.8 && interval <= 10.8) return 'hebdomadaire';
 	if (interval >= 20 && interval <= 42) return 'mensuelle';
 	if (interval >= 64 && interval <= 120) return 'trimestrielle';
+	if (interval >= 350 && interval <= 380) return 'annuelle';
 	return null;
 }
 
@@ -223,6 +237,7 @@ function classifyCadence(interval: number): Cadence | null {
  *   from the imports breaks nothing.
  * - Fixed charge vs habit: interval regularity + amount stability (see
  *   RecurringItem.fixed).
+ * - Two reference families under one label are two series (see splitByReference).
  *
  * `refIso` (reference date, e.g. today): when the computed next due date is in
  * the past, it moves forward by steps of the median interval until
@@ -249,7 +264,7 @@ export function detectRecurring(
 	}
 
 	const out: RecurringItem[] = [];
-	for (const [key, list] of groups) {
+	for (const [key, list] of [...groups].flatMap(([k, l]) => splitByReference(k, l))) {
 		if (list.length < 3) continue;
 		const all = [...list].sort((a, b) => a.booking_date.localeCompare(b.booking_date));
 		const lastIso = all[all.length - 1]!.booking_date;
@@ -317,63 +332,16 @@ export function detectRecurring(
 			active,
 			stableShare: Math.round(stableShare * 100) / 100,
 			fixed,
-			monthly: Math.round((cadence === 'mensuelle' ? amount : cadence === 'trimestrielle' ? amount / 3 : (amount * 52) / 12) * 100) / 100
+			monthly: Math.round(monthlyEquivalent(amount, cadence) * 100) / 100,
+			lastAmount: Math.round(lastAmount * 100) / 100,
+			currentAmount: Math.round(confirmedAmount(amounts) * 100) / 100,
+			firstDate: all[0]!.booking_date,
+			usualDay: cadence === 'hebdomadaire' ? null : usualDayOfMonth(dates),
+			priceStep: priceStep(sorted.map((tx, i) => ({ date: tx.booking_date, amount: amounts[i]! })))
 		});
 	}
 
 	return out.sort((a, b) => a.nextDate.localeCompare(b.nextDate));
-}
-
-/**
- * Forecast per category: average of the last 3 COMPLETE calendar months (a
- * month without spending = 0, not skipped; the partial current month used to
- * drag the trend down, e.g. housing forecast at about half its real value
- * early in the month), adjusted by the trend (slope of the 3 points, bounded
- * to ±20 % of the average — only with 3 months, since 2 points always give a
- * ±20 % « trend » at the slightest gap), range ± 1 σ. Spending net of refunds,
- * excluding wealth and transfers (same convention as totals.ts).
- */
-export function forecastByCategory(
-	txs: Transaction[],
-	overrides?: Record<string, CategoryId>,
-	merchantMap?: MerchantCategoryMap,
-	today = todayIso()
-): CategoryForecast[] {
-	const flows = txs.filter(isBudgetFlow);
-	const lastIso = lastFlowDate(flows);
-	if (!lastIso) return [];
-	let m = lastIso.slice(0, 7);
-	if (monthCutoffDay(m, lastIso, today) !== null) m = shiftMonth(m, -1);
-	const last3 = [shiftMonth(m, -2), shiftMonth(m, -1), m];
-	const firstMonth = flows.reduce((min, tx) => (tx.booking_date < min ? tx.booking_date : min), lastIso).slice(0, 7);
-	const months = last3.filter((k) => k >= firstMonth);
-	if (months.length === 0) return [];
-	const catOf = (tx: Transaction) => categorize(tx, overrides, undefined, merchantMap);
-	const perMonth = months.map((k) => monthTotals(flows, k, catOf).byCategory);
-
-	const catIds = new Set<CategoryId>();
-	for (const map of perMonth) for (const id of map.keys()) catIds.add(id);
-
-	const out: CategoryForecast[] = [];
-	for (const id of catIds) {
-		const monthly = perMonth.map((map) => map.get(id) ?? 0);
-		const average = mean(monthly);
-		if (average <= 0) continue;
-		const reg = monthly.length >= 3 ? linreg(monthly) : { slope: 0 };
-		const trendPct = Math.max(-0.2, Math.min(0.2, reg.slope / average));
-		const expected = average * (1 + trendPct);
-		const sigma = stddev(monthly);
-		out.push({
-			categoryId: id,
-			monthly: monthly.map((v) => Math.round(v * 100) / 100),
-			average: Math.round(average * 100) / 100,
-			trendPct: Math.round(trendPct * 1000) / 1000,
-			expected: Math.round(expected * 100) / 100,
-			low: Math.round(Math.max(0, expected - sigma) * 100) / 100,
-			high: Math.round((expected + sigma) * 100) / 100
-		});
-	}
-	return out.sort((a, b) => b.expected - a.expected);
 }
 
 /** "YYYY-MM" shifted by `delta` months. */
@@ -428,7 +396,9 @@ export function forecastTotals(
 	for (const tx of txs) {
 		if (isPending(tx) || isWealthLine(tx) || !isBudgetFlow(tx)) continue;
 		const mk = monthKeyOf(tx.booking_date);
-		if (!nonRecByMonth.has(mk) || recKeys.has(normalizeLabel(tx))) continue;
+		if (!nonRecByMonth.has(mk)) continue;
+		const label = normalizeLabel(tx);
+		if (recKeys.has(label) || recKeys.has(`${label} ${referencePrefix(tx)}`)) continue;
 		if (flowKind(categorize(tx, overrides, undefined, merchantMap)) !== 'expense') continue;
 		const spend = -signedAmount(tx);
 		seen = true;
@@ -449,30 +419,4 @@ export function forecastTotals(
 		low: Math.round(Math.max(0, low) * 100) / 100,
 		high: Math.round(high * 100) / 100
 	};
-}
-
-/**
- * Average daily net flow over `days` rolling days ending at `endIso` (single
- * source for the BalanceChart projection AND the forecasts).
- */
-export function avgDailyNet(txs: Transaction[], endIso: string, days = 90): number {
-	const startIso = dayIso(new Date(parseIso(endIso).getTime() - (days - 1) * DAY_MS));
-	let net = 0;
-	for (const tx of txs) {
-		if (isPending(tx)) continue;
-		if (tx.booking_date >= startIso && tx.booking_date <= endIso) net += signedAmount(tx);
-	}
-	return net / days;
-}
-
-/** Displayed label of a confidence level (« haute » alone didn't say high what). */
-export function confidenceLabel(confidence: Confidence): string {
-	return confidence === 'haute' ? 'fiable' : confidence === 'moyenne' ? 'probable' : 'incertaine';
-}
-
-/** Inline style of the confidence badge: high teal / medium neutral / low amber. */
-export function confidenceStyle(confidence: Confidence): string {
-	if (confidence === 'haute') return 'background-color: var(--accent-soft); color: var(--accent);';
-	if (confidence === 'faible') return 'background-color: var(--amber-soft); color: var(--amber);';
-	return 'background-color: var(--surface-hover); color: var(--text-secondary);';
 }

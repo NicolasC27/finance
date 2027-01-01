@@ -89,7 +89,7 @@ test('ledger balances: rows of the same second out of order, autoallocation pair
 	const sum = summarizeLedger(entries);
 	assert.equal(sum.assetBalances['USD'], 0);
 	const eth = sum.balanceHistory.filter((h) => h.asset === 'ETH');
-	assert.equal(eth.find((h) => h.date === '2024-04-12')!.balance, 0.00000606);
+	assert.equal(eth.find((h) => h.date === '2024-04-13')!.balance, 0.00000606);
 	assert.equal(sum.assetBalances['ETH'], 0.000006061);
 });
 
@@ -110,6 +110,7 @@ test('taxation: an autoallocation pair does not remove the asset from the portfo
 	const c = r.years[0]!.cessions[0]!;
 	assert.equal(c.portfolioValue, 30000);
 	assert.equal(pfuRate(2024), 0.3);
+	assert.equal(pfuRate(2026), 0.314, 'CSG 10.6 % (LFSS 2026)');
 });
 
 test('news: http(s) links only', () => {
@@ -119,4 +120,29 @@ test('news: http(s) links only', () => {
 	assert.equal(isSafeHttpUrl('data:text/html,x'), false);
 	assert.equal(isSafeHttpUrl('/relative'), false);
 	assert.equal(isSafeHttpUrl(undefined), false);
+});
+
+test('tax report: staked and spot balances of one symbol both count in the portfolio value', () => {
+	const entries = ledger(`"L1","R1","2025-01-02 10:00:00","trade","","currency","spot","ZEUR","","-150","0","850"
+"L2","R1","2025-01-02 10:00:00","trade","","currency","spot","DOT","","15","0","15"
+"L3","R2","2025-01-03 10:00:00","transfer","spottostaking","currency","spot","DOT","","-10","0","5"
+"L4","R3","2025-01-03 10:00:01","transfer","stakingfromspot","currency","earn","DOT.S","","10","0","10"
+"L5","R4","2025-01-04 10:00:00","trade","","currency","spot","ZEUR","","-1000","0","-150"
+"L6","R4","2025-01-04 10:00:00","trade","","currency","spot","XXBT","","1","0","1"
+"L7","R5","2025-02-01 10:00:00","trade","","currency","spot","XXBT","","-1","0","0"
+"L8","R5","2025-02-01 10:00:00","trade","","currency","spot","ZEUR","","2000","0","1850"`);
+	const r = computeTaxReport(entries, (a) => (a === 'DOT' ? 10 : a === 'BTC' ? 2000 : undefined));
+	assert.equal(r.years[0]!.cessions[0]!.portfolioValue, 2150);
+});
+
+test('income tax page: the flat tax split in 12.8 % income tax and social levies', async () => {
+	const { cryptoIncomeTax } = await import('../src/lib/cryptoTax');
+	const year = (y: number, netGain: number, exempt: boolean, rate: number) => ({ year: y, cessions: [{} as never, {} as never], totalProceeds: 5000, netGain, exempt, rate, taxEstimate: exempt || netGain <= 0 ? 0 : Math.round(netGain * rate * 100) / 100 });
+	const report = { years: [year(2026, 1000, false, 0.314), year(2025, -50, false, 0.314), year(2024, 40, true, 0.3)], warnings: [], remainingCost: 0 };
+	assert.deepEqual(cryptoIncomeTax(report, 2026), { year: 2026, disposals: 2, proceeds: 5000, gain: 1000, exempt: false, rate: 0.314, incomeTax: 128, socialLevies: 186, total: 314, toConfirm: false });
+	assert.equal(cryptoIncomeTax(report, 2025)!.total, 0);
+	assert.equal(cryptoIncomeTax(report, 2025)!.toConfirm, true);
+	assert.equal(cryptoIncomeTax(report, 2024)!.incomeTax, 0);
+	assert.equal(cryptoIncomeTax(report, 2023), null);
+	assert.equal(cryptoIncomeTax(null, 2026), null);
 });

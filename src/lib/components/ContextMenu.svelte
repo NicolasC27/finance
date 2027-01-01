@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { cssViewport, toCss } from '$lib/zoom';
 	import { tick, untrack } from 'svelte';
 	import ContextMenuItems from './ContextMenuItems.svelte';
 	import { clampToViewport, type MenuAction } from '$lib/contextMenuModel';
@@ -21,7 +22,8 @@
 	const open = $derived(contextMenuState.open);
 	const position = $derived.by(() => {
 		if (!open) return '';
-		const p = clampToViewport(open.x, open.y, w, h, window.innerWidth, window.innerHeight);
+		const view = cssViewport();
+		const p = clampToViewport(toCss(open.x), toCss(open.y), w, h, view.width, view.height);
 		return `left: ${p.left}px; top: ${p.top}px;`;
 	});
 

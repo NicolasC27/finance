@@ -171,7 +171,7 @@ interface PdfjsLike {
  * - browser: modern build + worker served as a separate asset (`?url`), itself loaded only then.
  */
 async function loadPdfjs(): Promise<PdfjsLike> {
-	if (typeof window === 'undefined') {
+	if (!('window' in globalThis)) {
 		const legacy = 'pdfjs-dist/legacy/build/pdf.mjs';
 		return (await import(/* @vite-ignore */ legacy)) as unknown as PdfjsLike;
 	}

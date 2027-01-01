@@ -1,6 +1,7 @@
 import type { Transaction } from './types';
 import { isPending, signedAmount } from './data';
 import { median } from './forecast';
+import { dayEndBalance } from './accountBalances';
 
 /**
  * Ongoing loans — detection, persistence, projection (SPEC v13 §D).
@@ -112,7 +113,7 @@ export function extractLoanRecord(
 
 	let lastBalanceAt = '';
 	let lastTxAt = '';
-	let lastBalance: number | null = null;
+	let lastRows: { amount: number; balance: number }[] = [];
 	let firstAt = '';
 	let flow = 0;
 	const creditsByMonth = new Map<string, number>();
@@ -122,10 +123,9 @@ export function extractLoanRecord(
 		if (!firstAt || tx.booking_date < firstAt) firstAt = tx.booking_date;
 		if (tx.booking_date > lastTxAt) lastTxAt = tx.booking_date;
 		if (tx.balance_after !== undefined && tx.booking_date >= lastBalanceAt) {
-			if (tx.booking_date > lastBalanceAt || lastBalance === null) {
-				lastBalanceAt = tx.booking_date;
-				lastBalance = tx.balance_after;
-			}
+			if (tx.booking_date > lastBalanceAt) lastRows = [];
+			lastBalanceAt = tx.booking_date;
+			lastRows.push({ amount, balance: tx.balance_after });
 		}
 		if (amount > 0) {
 			const mk = monthKey(tx.booking_date);
@@ -134,6 +134,9 @@ export function extractLoanRecord(
 	}
 	if (!firstAt && hint?.balance === undefined) return null;
 
+	const afterBalance = lastBalanceAt ? own.filter((tx) => tx.booking_date > lastBalanceAt).reduce((sum, tx) => sum + signedAmount(tx), 0) : 0;
+	const rowsBalance = dayEndBalance(lastRows);
+	const lastBalance = rowsBalance === null ? null : Math.round((rowsBalance + afterBalance) * 100) / 100;
 	const realBalance = lastBalance ?? hint?.balance;
 	const balance = realBalance ?? Math.round(flow * 100) / 100;
 	const lastSeenAt = lastTxAt || firstAt;

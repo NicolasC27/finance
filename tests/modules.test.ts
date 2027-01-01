@@ -17,10 +17,12 @@ test('existing user: every module holding data stays on', () => {
 			'budget:biens': [{ type: 'vehicule' }],
 			'budget:portage': { mois: [1] },
 			'budget:krak-card': { '2026-09': {} },
+			'budget:linky': { prm: '', readings: [] },
+			'budget:maison': { sensors: [{ id: 'C0FFEE', name: 'Séjour', type: 'Meter' }] },
 			'budget:ia-chat': [{ role: 'user' }]
 		})
 	);
-	assert.deepEqual(all, [...ALL_MODULES]);
+	assert.deepEqual(all, ALL_MODULES.filter((m) => m !== 'sante'));
 });
 
 test('transactions alone: Analyse, Patrimoine and Rapport; no Voiture, Portage, Crypto or IA', () => {
@@ -49,6 +51,7 @@ test('switching a module on or off, and the module of a page', () => {
 	assert.deepEqual(toggleModule(['analyse', 'voiture'], 'voiture', false), ['analyse']);
 	assert.deepEqual(toggleModule([], 'portage', false), []);
 	assert.equal(moduleOfRoute('/voiture'), 'voiture');
+	assert.equal(moduleOfRoute('/avantages'), 'portage');
 	assert.equal(moduleOfRoute('/'), null);
 	assert.equal(moduleOfRoute('/transactions'), null);
 	assert.equal(MODULES.every((m) => m.description.length > 20 && m.description.length < 100), true);

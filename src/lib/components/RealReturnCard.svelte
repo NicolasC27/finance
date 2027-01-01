@@ -20,6 +20,7 @@
 	import { priceFactor, RECENT_INFLATION, LIVRET_A_SOURCE, livretARate } from '$lib/inflation';
 	import { returnSummary, cryptoRealReturn } from '$lib/realReturn';
 	import { setInvestmentRate } from '$lib/financeSettings.svelte';
+	import { todayIso } from '$lib/rangeCalendar';
 
 	/**
 	 * Real return on savings: what each investment earns (or loses) once inflation is deducted, in %
@@ -31,7 +32,7 @@
 	/** `show` comes from the block: parts the user unticked are not rendered. */
 	let { show = () => true }: { show?: BlockShow } = $props();
 
-	const today = new Date().toISOString().slice(0, 10);
+	const today = todayIso();
 	const SHORT_MONTHS = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
 	const inflation = RECENT_INFLATION.taux;
 
@@ -84,7 +85,7 @@
 	{#if show('phrase')}
 	<p class="text-[13px]">
 		Au rythme actuel des prix, ton épargne {summary.gainReelAn >= 0 ? 'gagne' : 'perd'}
-		<b class="tabular" style="color: {summary.gainReelAn >= 0 ? 'var(--accent)' : 'var(--amber)'};">≈ {formatEUR(Math.abs(summary.gainReelAn))}</b>
+		<b class="tabular" style="color: {summary.gainReelAn >= 0 ? 'var(--gain)' : 'var(--amber)'};">≈ {formatEUR(Math.abs(summary.gainReelAn))}</b>
 		de pouvoir d'achat par an ({pct(summary.reelMoyen)} une fois l'inflation déduite, pour {pct(summary.tauxMoyen, 2).replace('+', '')} de rendement moyen).
 	</p>
 	{/if}
@@ -116,14 +117,14 @@
 								class="input-surface tabular w-14 !px-1.5 !py-0.5 text-right text-xs"
 								value={String(l.taux).replace('.', ',')}
 								aria-label="Rendement annuel de {l.label} (%)"
-								title="Corrige le taux si besoin : ta saisie est mémorisée (vide = taux trouvé tout seul)"
+								title="Corrige le taux si besoin — Ta saisie est mémorisée ; vide = taux trouvé tout seul"
 								onchange={(e) => setRate(l.id, (e.target as HTMLInputElement).value)}
 							/>
 							<span class="meta-xs">%</span>
 							{#if p?.saisi}<button type="button" class="meta-xs cursor-pointer hover:underline" title="Revenir au taux trouvé tout seul" onclick={() => setInvestmentRate(l.id, null)}>↺</button>{/if}
 						</td>
 						<td class="tabular py-1 text-right">{pct(l.reel)}</td>
-						<td class="tabular py-1 text-right font-medium" style="color: {l.gainReelAn >= 0 ? 'var(--accent)' : 'var(--amber)'};">{euros(l.gainReelAn)}</td>
+						<td class="tabular py-1 text-right font-medium" style="color: {l.gainReelAn >= 0 ? 'var(--gain)' : 'var(--amber)'};">{euros(l.gainReelAn)}</td>
 					</tr>
 				{/each}
 			</tbody>
@@ -134,7 +135,7 @@
 						<td class="tabular pt-1.5 text-right font-medium">{formatEUR(summary.total)}</td>
 						<td class="tabular pt-1.5 text-right">{pct(summary.tauxMoyen, 2).replace('+', '')}</td>
 						<td class="tabular pt-1.5 text-right">{pct(summary.reelMoyen)}</td>
-						<td class="tabular pt-1.5 text-right font-medium" style="color: {summary.gainReelAn >= 0 ? 'var(--accent)' : 'var(--amber)'};">{euros(summary.gainReelAn)}</td>
+						<td class="tabular pt-1.5 text-right font-medium" style="color: {summary.gainReelAn >= 0 ? 'var(--gain)' : 'var(--amber)'};">{euros(summary.gainReelAn)}</td>
 					</tr>
 				</tfoot>
 			{/if}
@@ -148,7 +149,7 @@
 	{#if crypto && show('crypto')}
 		<li>
 			<span class="font-medium" style="color: var(--text);">Crypto</span> : {pct(crypto.gainPct)} depuis {crypto.depuis} ({euros(crypto.gain)}) ; les prix ont pris {pct(crypto.inflation)} depuis tes apports, soit
-			<b class="tabular" style="color: {crypto.gainReel >= 0 ? 'var(--accent)' : 'var(--amber)'};">{pct(crypto.gainReelPct)}</b> en euros d'aujourd'hui ({euros(crypto.gainReel)}).
+			<b class="tabular" style="color: {crypto.gainReel >= 0 ? 'var(--gain)' : 'var(--amber)'};">{pct(crypto.gainReelPct)}</b> en euros d'aujourd'hui ({euros(crypto.gainReel)}).
 		</li>
 	{/if}
 	{#if show('livret')}

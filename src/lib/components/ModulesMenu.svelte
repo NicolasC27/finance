@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { cssViewport, toCss } from '$lib/zoom';
 	import { tick } from 'svelte';
 	import { uiState, showToast } from '$lib/ui.svelte';
 	import { navigate, route } from '$lib/router.svelte';
@@ -23,9 +24,12 @@
 
 	const position = $derived.by(() => {
 		if (!anchor || typeof window === 'undefined') return '';
-		const x = Math.max(8, Math.min(anchor.x, window.innerWidth - width - 8));
-		if (anchor.above && anchor.y - height >= 8) return `left: ${x}px; bottom: ${window.innerHeight - anchor.y}px;`;
-		const y = Math.max(8, Math.min(anchor.above ? 8 : anchor.y, window.innerHeight - height - 8));
+		const view = cssViewport();
+		const ax = toCss(anchor.x);
+		const ay = toCss(anchor.y);
+		const x = Math.max(8, Math.min(ax, view.width - width - 8));
+		if (anchor.above && ay - height >= 8) return `left: ${x}px; bottom: ${view.height - ay}px;`;
+		const y = Math.max(8, Math.min(anchor.above ? 8 : ay, view.height - height - 8));
 		return `left: ${x}px; top: ${y}px;`;
 	});
 

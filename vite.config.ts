@@ -55,17 +55,23 @@ const headers = {
 	'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()'
 };
 
+// Network mode (home server): listen on every interface, answer only the allowed host names.
+const network = process.env.BUDGET_RESEAU === '1';
+const networkHosts = (process.env.BUDGET_HOTES ?? '').split(',').map((h) => h.trim().replace(/:\d+$/, '')).filter(Boolean);
+const listen = network ? { host: true, allowedHosts: networkHosts } : {};
+
 export default defineConfig({
 	plugins: [svelte(), tailwindcss(), dataPlugin(dataDir, process.env.BUDGET_DATA_DIR ?? 'donnees/')],
 	// cors: false → no other page (even local, other port) can read the server's
 	// responses; .ia/ (AI relay token) is never served.
 	server: {
+		...listen,
 		proxy: krakenProxy,
 		cors: false,
 		headers,
 		fs: { deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '**/.ia/**'] }
 	},
-	preview: { proxy: krakenProxy, cors: false, headers },
+	preview: { ...listen, proxy: krakenProxy, cors: false, headers },
 	resolve: {
 		alias: {
 			// $lib alias (v1 convention) → src/lib

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="fr">
+	<head>
+		<meta charset="utf-8" />
+		<title>Mes envies</title>
+		<link rel="stylesheet" href="popup.css" />
+	</head>
+	<body>
+		<main id="save" hidden>
+			<img id="thumb" alt="" hidden />
+			<label>Nom<input id="title" maxlength="300" /></label>
+			<label>Prix<span class="row"><input id="price" inputmode="decimal" placeholder="à compléter" /><span id="currency">€</span></span></label>
+			<p id="site"></p>
+			<button id="send" type="button">Garder dans mes envies</button>
+		</main>
+		<form id="setup" hidden>
+			<h1>Relier le plugin à ton app</h1>
+			<label>Adresse de l’app<input id="address" value="https://budget.maison" /></label>
+			<label>Jeton (page Envies, bouton Plugin)<input id="token" autocomplete="off" spellcheck="false" /></label>
+			<button type="submit">Relier</button>
+		</form>
+		<p id="status" role="status"></p>
+		<button id="settings" type="button" class="link">Réglages</button>
+		<script type="module" src="popup.js"></script>
+	</body>
+</html>

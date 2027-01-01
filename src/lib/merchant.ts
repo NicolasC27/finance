@@ -175,7 +175,7 @@ function computeMerchantKey(remittanceInformation: string[]): string {
 
 /**
  * Pretty display label (title case) of the merchant, for the prompt and the
- * RulesCard: « VILLEFICTIVE EPICERIE DU PORT » → « Villefictive Epicerie Du
+ * rules dialog: « VILLEFICTIVE EPICERIE DU PORT » → « Villefictive Epicerie Du
  * Port ». The key is shown as is, just re-cased.
  */
 export function merchantLabel(remittanceInformation: string[]): string {
@@ -256,10 +256,75 @@ export function compileTokens<T>(entries: [T, readonly string[]][]): CompiledTok
 	return out;
 }
 
+/** A token with its position in its dictionary (the first one wins on equal length). */
+interface TokenEntry<T> {
+	t: CompiledToken<T>;
+	at: number;
+}
+
+/**
+ * Tokens of one dictionary filed under their longest word, apart for the merchant key and for the
+ * raw label. A token matching on word boundaries has each of its words standing whole in the
+ * label, so only the tokens filed under a word of the label can match.
+ */
+interface TokenIndex<T> {
+	key: Map<string, TokenEntry<T>[]>;
+	raw: Map<string, TokenEntry<T>[]>;
+	/** Tokens without any word character: tried on every label. */
+	loose: TokenEntry<T>[];
+}
+
+/** Words as `\b` sees them: runs of ASCII letters, digits and underscores. */
+const WORD_RUNS = /\w+/g;
+
+const tokenIndexes = new WeakMap<readonly CompiledToken<unknown>[], TokenIndex<unknown>>();
+
+/** Index of a compiled dictionary, built on its first use. */
+function tokenIndex<T>(compiled: readonly CompiledToken<T>[]): TokenIndex<T> {
+	const known = tokenIndexes.get(compiled) as TokenIndex<T> | undefined;
+	if (known) return known;
+	const index: TokenIndex<T> = { key: new Map(), raw: new Map(), loose: [] };
+	compiled.forEach((t, at) => {
+		const words = t.token.match(WORD_RUNS);
+		if (!words) {
+			index.loose.push({ t, at });
+			return;
+		}
+		const word = words.reduce((a, b) => (b.length > a.length ? b : a));
+		const map = t.raw ? index.raw : index.key;
+		const list = map.get(word);
+		if (list) list.push({ t, at });
+		else map.set(word, [{ t, at }]);
+	});
+	tokenIndexes.set(compiled, index as TokenIndex<unknown>);
+	return index;
+}
+
+/** `candidate` when it matches `hay` and beats `best` (longer, or as long and earlier in the dictionary), else `best`. */
+function betterToken<T>(best: TokenEntry<T> | undefined, candidate: TokenEntry<T>, hay: string, accept?: (t: CompiledToken<T>) => boolean): TokenEntry<T> | undefined {
+	const size = candidate.t.token.length;
+	if (best && (size < best.t.token.length || (size === best.t.token.length && candidate.at >= best.at))) return best;
+	if (accept && !accept(candidate.t)) return best;
+	return hay === candidate.t.token || candidate.t.re.test(hay) ? candidate : best;
+}
+
+/** Best token among those filed under a word of `hay`. */
+function bestInLabel<T>(best: TokenEntry<T> | undefined, map: Map<string, TokenEntry<T>[]>, hay: string, accept?: (t: CompiledToken<T>) => boolean): TokenEntry<T> | undefined {
+	if (!hay || !map.size) return best;
+	let out = best;
+	for (const word of hay.match(WORD_RUNS) ?? []) {
+		const list = map.get(word);
+		if (list) for (const candidate of list) out = betterToken(out, candidate, hay, accept);
+	}
+	return out;
+}
+
 /**
  * Longest token matching on word boundaries (merchant key, or raw label for
  * `raw` tokens); on equal length the first one wins. `accept` restricts the
- * candidate tokens (e.g. excluding generic words).
+ * candidate tokens (e.g. excluding generic words). Only the tokens sharing a
+ * word with the label are tried (see `TokenIndex`): the dictionary is no
+ * longer scanned for each operation.
  */
 export function longestToken<T>(
 	compiled: readonly CompiledToken<T>[],
@@ -267,12 +332,20 @@ export function longestToken<T>(
 	raw = '',
 	accept?: (t: CompiledToken<T>) => boolean
 ): CompiledToken<T> | undefined {
-	let best: CompiledToken<T> | undefined;
-	for (const t of compiled) {
-		if (best && t.token.length <= best.token.length) continue;
-		if (accept && !accept(t)) continue;
-		const hay = t.raw ? raw : key;
-		if (hay && (hay === t.token || t.re.test(hay))) best = t;
+	const index = tokenIndex(compiled);
+	let best = bestInLabel(bestInLabel(undefined, index.key, key, accept), index.raw, raw, accept);
+	for (const candidate of index.loose) {
+		const hay = candidate.t.raw ? raw : key;
+		if (hay) best = betterToken(best, candidate, hay, accept);
 	}
-	return best;
+	return best?.t;
+}
+
+/**
+ * Initial of a merchant for its mark when no logo is known: the first letter or digit of the
+ * cleaned label, accents removed, upper case; « ? » for a label without any.
+ */
+export function merchantInitial(label: string): string {
+	const m = /[\p{L}\p{N}]/u.exec(label.normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
+	return m ? m[0].toUpperCase() : '?';
 }

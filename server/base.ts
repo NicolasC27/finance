@@ -274,6 +274,8 @@ export interface DataStore {
 	/** Files encrypted on opening (database before SQLCipher and its backups), 0 otherwise. */
 	readonly fichiersChiffres: number;
 	lireTout(): Record<string, string>;
+	/** Value of one key, decrypted; null when missing. */
+	lire(key: string): string | null;
 	/** Version (timestamp) of each key, for the concurrent-write check. */
 	versions(): Record<string, string>;
 	/**
@@ -288,6 +290,8 @@ export interface DataStore {
 	/** Stores (or replaces) an original file in the encrypted vault. */
 	ajouterDocument(name: string, content: Buffer): void;
 	lireDocument(name: string): Buffer | null;
+	/** Names of the vault documents under a folder (`portage/`), without reading them. */
+	listerDocuments(prefix: string): string[];
 	etat(): DataStoreState;
 	/** Takes a restore point of every value now (reason shown in the history); null when there is no data yet. */
 	creerPoint(raison: string): PointInfo | null;
@@ -531,7 +535,8 @@ function createStore(db: Db, key: Buffer, dir: string, file: string, readOnly: b
 			const allBackups = listBackups(dir);
 			for (const old of allBackups.slice(0, Math.max(0, allBackups.length - HISTORY_DAYS))) rmSync(join(hist, old), { force: true });
 		}
-		if (!(db.prepare('SELECT 1 FROM points WHERE substr(cree_le, 1, 10) = ? AND raison = ?').get(new Date().toISOString().slice(0, 10), 'quotidien'))) takePoint('quotidien');
+		const daily = db.prepare('SELECT cree_le FROM points WHERE raison = ? ORDER BY id DESC LIMIT 3').all('quotidien') as { cree_le: string }[];
+		if (!daily.some((p) => localDay(new Date(p.cree_le)) === day)) takePoint('quotidien');
 		backupDay = day;
 	};
 	const tryBackUpToday = () => {
@@ -547,6 +552,10 @@ function createStore(db: Db, key: Buffer, dir: string, file: string, readOnly: b
 		migration: null,
 		fichiersChiffres: encryptedFiles,
 		lireTout: () => readAll(db, key),
+		lire(k) {
+			const r = db.prepare('SELECT valeur FROM donnees WHERE cle = ?').get(k) as { valeur: Uint8Array } | undefined;
+			return r ? decrypt(key, k, r.valeur) : null;
+		},
 		versions: () => Object.fromEntries((db.prepare('SELECT cle, modifie_le FROM donnees').all() as { cle: string; modifie_le: string }[]).map((r) => [r.cle, r.modifie_le])),
 		ecrire(k, v, expected) {
 			assertWritable();
@@ -596,6 +605,9 @@ function createStore(db: Db, key: Buffer, dir: string, file: string, readOnly: b
 		lireDocument(name) {
 			const r = db.prepare('SELECT contenu FROM documents WHERE nom = ?').get(name) as { contenu: Uint8Array } | undefined;
 			return r ? decryptBytes(key, `document:${name}`, r.contenu) : null;
+		},
+		listerDocuments(prefix) {
+			return (db.prepare('SELECT nom FROM documents WHERE substr(nom, 1, ?) = ? ORDER BY nom').all(prefix.length, prefix) as { nom: string }[]).map((r) => r.nom);
 		},
 		etat() {
 			return {

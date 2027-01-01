@@ -73,3 +73,26 @@ test('roundPercents: whole numbers that add up, the largest remainders rounded u
 	assert.deepEqual(roundPercents([0, 0]), [0, 0]);
 	assert.deepEqual(roundPercents([3, 1], 50), [38, 12]);
 });
+
+test('invoiceFlow: four groups adding up to the revenue, their parts kept for the tooltip; a provision given back lowers « à toi »', () => {
+	const flow = invoiceFlow({ ...activity, provision: -54.6, cheques: -100 }, { ...payslip, titresRestaurant: { nombre: 20, partSalariale: 110, partPatronale: 110 }, netPaye: 3768.35 })!;
+	assert.deepEqual(
+		flow.groups.map((g) => [g.id, g.parts.map((p) => p.id)]),
+		[
+			['societe', ['gestion']],
+			['prelevements', ['patronales', 'cotisations', 'impot']],
+			['cote', ['cheques', 'provision', 'reserve', 'titres', 'frais']],
+			['net', ['net']]
+		]
+	);
+	assert.equal(Math.round(flow.groups.reduce((s, g) => s + g.amount, 0) * 100) / 100, 10920);
+	assert.equal(
+		flow.groups.reduce((s, g) => s + g.percent, 0),
+		100
+	);
+	const back = invoiceFlow({ ...activity, provision: 30 }, payslip)!;
+	const cote = back.groups.find((g) => g.id === 'cote')!;
+	assert.equal(back.segments.find((s) => s.id === 'provision')!.amount, -30);
+	assert.equal(cote.amount, 436.8 - 30 + 62.4);
+	assert.equal(Math.round(back.segments.reduce((s, x) => s + x.amount, 0) * 100) / 100, 10920);
+});

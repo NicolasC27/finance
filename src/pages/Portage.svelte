@@ -1,30 +1,45 @@
 <script lang="ts">
-	import DateField from '$lib/components/DateField.svelte';
-	import type { CategoryId, Transaction } from '$lib/types';
-	import PageTitle from '$lib/components/PageTitle.svelte';
+	import type { Transaction } from '$lib/types';
+	import PageHeader from '$lib/components/PageHeader.svelte';
+	import { infoPortageState, isInfoPortageConnected, loadPortageDocuments, syncInfoPortage } from '$lib/infoportage.svelte';
+	import { documentRows, type DocCell, type DocFact } from '$lib/portageDocs';
+	import { getProPurchases, ignorePurchase } from '$lib/monthTasks.svelte';
+	import { clearFlags, readFlagsState } from '$lib/readFlags.svelte';
+	import { downloadRentalFile } from '$lib/rentalFile.svelte';
+	import { flagReport } from '$lib/readFlags';
+	import { DOC_LABELS, type DocKind } from '$lib/infoportageDocs';
+	import { PORTAL_ORIGIN } from '$lib/infoportageForm';
+	import { openDocView } from '$lib/docViewer.svelte';
+	import { LOCAL_HEADERS } from '$lib/localApi';
+		import { LUCCA_CLAIMS_URL, isLuccaConnected, luccaIsStale, luccaState, openLuccaDraft, openLuccaReceipt, syncLucca } from '$lib/lucca.svelte';
+	import { isLuccaReport } from '$lib/lucca';
+	import { monthStep } from '$lib/monthKeys.svelte';
 	import ModuleOptionsButton from '$lib/components/ModuleOptionsButton.svelte';
+	import Switch from '$lib/components/Switch.svelte';
 	import { clearModuleActions, setModuleActions } from '$lib/sidePanel.svelte';
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import PortageHero from '$lib/components/PortageHero.svelte';
 	import PortageTaxYear from '$lib/components/PortageTaxYear.svelte';
 	import Block from '$lib/components/Block.svelte';
 	import TileCanvas from '$lib/components/TileCanvas.svelte';
+	import HeadingMark, { HEADING_CATEGORY, headingColor, type HeadingKind } from '$lib/components/HeadingMark.svelte';
+	import MerchantMark from '$lib/components/MerchantMark.svelte';
 	import type { BlockElement } from '$lib/layoutModel';
 	import { isStored, orderedIds, bringBackBlock } from '$lib/layout.svelte';
-	import { CATEGORIES, getCategory, txKey } from '$lib/categories';
+	import { txKey } from '$lib/categories';
 	import { signedAmount } from '$lib/data';
 	import { merchantLabel } from '$lib/merchant';
-	import { cleanLabel, formatDate, formatEUR, formatMonth, maskAmounts } from '$lib/sensitiveFormat';
+	import { cleanLabel, formatDate, formatDateShort, formatEUR, formatMonth, formatPct, maskAmounts } from '$lib/sensitiveFormat';
 	import { getTransactions } from '$lib/store.svelte';
-	import { showToast } from '$lib/ui.svelte';
+	import { showToast, uiState } from '$lib/ui.svelte';
 	import { pageSnapshot } from '$lib/router.svelte';
-	import { lastRateChange, lastWithholding, purchaseDateFromLabel, shiftPortageMonth, salaryTransfer, voucherSpendEntry, voucherSpendRank, type MatchedLine } from '$lib/portage';
-	import { dropClaim, moveClaim } from '$lib/refunds.svelte';
-	import { setTaxSettings } from '$lib/incomeTax.svelte';
+	import { claimGauge, lastRateChange, lastWithholding, matchDoubt, monthSetAside, netSalary, purchaseDateFromLabel, reserveTotal, shiftPortageMonth, salaryTransfer, YEAR_TOLERANCE, type MatchedLine } from '$lib/portage';
+	import { fiscalPhase, RATE_CHANGE_MIN_MONTHS } from '$lib/taxMoment';
+	import { bankDate, cycleMonth, cycleMonths, nextTransfer, portageCycle, portageTodos, tally as lineTally, type TodoAction } from '$lib/portageCycle';
+	import { todayIso } from '$lib/rangeCalendar';
 	import {
 		portageState,
 		getMatches,
-		getPendingMoney,
 		getTaxAlerts,
 		getPortageTaxProvisions,
 		getTarget,
@@ -32,43 +47,46 @@
 		setTaxSetting,
 		importPortagePdf,
 		chooseMatch,
-		addCultureVouchers,
-		addVoucherSpend,
-		removeVoucher,
-		cultureVoucherBalance,
-		removeSwileSpend,
-		swileCap,
 		setSwileCap
 	} from '$lib/portage.svelte';
 
 	/**
 	 * Portage tab (InfoPortage): the 3 monthly PDFs (activity statement, payslip, expense report) read
-	 * automatically. Activity and salary month by month, money waiting, expense reports matched to
-	 * card purchases, meal vouchers and culture vouchers. What enters the budget is computed in
-	 * src/lib/portage.ts.
+	 * automatically. A header with the net salary, the reserve, the next transfer, the to-dos and the
+	 * month's cycle; the year's withholding; the months; expense reports matched to card purchases.
+	 * Vouchers, gift cards and Wawashi have their own page (Avantages, #278). Settings and how it is
+	 * counted sit in the « ⚙ Portage » panel. What enters
+	 * the budget is computed in src/lib/portage.ts.
 	 */
 
 	const data = $derived(portageState.data);
 	const statement = $derived(data.compte);
 	const txs = $derived(getTransactions());
-	const pending = $derived(getPendingMoney());
 	const alerts = $derived(getTaxAlerts());
 	const provisions = $derived(getPortageTaxProvisions());
 	const targetRate = $derived(getTarget()?.rate);
 	const targetSource = $derived(getTarget()?.source);
 	const yearTax = $derived(getPortageYearTax());
-	/** The last payslip's rate change, when it belongs to the year shown (it is told inside the year's block). */
+	/** The last payslip's rate change, when it belongs to the year shown. */
 	const rateChange = $derived.by(() => {
 		const c = lastRateChange(data.paies);
 		return c && yearTax && c.month.startsWith(`${yearTax.year}-`) ? c : null;
 	});
-	/** Rate of the last payslip, and what the budget set aside for the estimated year. */
 	const lastRate = $derived(lastWithholding(data.paies)?.pas.taux ?? 0);
-	const yearProvisioned = $derived(yearTax ? provisions.filter((p) => p.mois.startsWith(`${yearTax.year}-`)).reduce((s, p) => s + p.montant, 0) : 0);
-	const totalProvisions = $derived(provisions.reduce((s, p) => s + p.montant, 0));
+	const yearProvisions = $derived(yearTax ? provisions.filter((p) => p.mois.startsWith(`${yearTax.year}-`)) : []);
 	const rateText = $derived(targetRate === undefined ? '' : targetRate.toLocaleString('fr-FR', { maximumFractionDigits: 1 }));
 	const matches = $derived(getMatches());
 	const isEmpty = $derived(!statement && data.paies.length === 0 && data.notes.length === 0);
+	/** Today, moved on at midnight while the page stays open (late transfer, to-dos, default cycle month). */
+	let today = $state(todayIso());
+	$effect(() => {
+		const timer = setInterval(() => {
+			const now = todayIso();
+			if (now !== today) today = now;
+		}, 60_000);
+		return () => clearInterval(timer);
+	});
+	const bank = $derived(bankDate(txs));
 
 	/** Table rows: months of the activity statement and of the payslips. */
 	const monthRows = $derived.by(() => {
@@ -76,30 +94,33 @@
 		return months.map((m) => {
 			const a = statement?.mois.find((x) => x.mois === m);
 			const p = data.paies.find((x) => x.mois === m);
-			return { mois: m, a, p, vir: p ? salaryTransfer(p, txs) : undefined };
+			return { mois: m, a, p, vir: p ? salaryTransfer(p, txs, data.paies) : undefined };
 		});
 	});
 
-	/** Total owed TO YOU (client invoices pay your salaries: not added). */
-	const totalPending = $derived((pending.reserve ?? 0) + pending.frais.reduce((s, f) => s + f.montant, 0) + pending.salaires.reduce((s, x) => s + x.montant, 0));
+	/** The header shows the newest month with a known net salary. */
+	const latestRow = $derived(monthRows.find((r) => netSalary(r.a, r.p) !== undefined));
+	const reserve = $derived(reserveTotal(statement));
+	const next = $derived(nextTransfer(data, txs, today));
+	const todos = $derived(portageTodos(data, txs, matches, today));
+	const cycleList = $derived(cycleMonths(data, today));
+	let cycleSel = $state<string | null>(null);
+	const cycleShown = $derived(cycleSel && cycleList.includes(cycleSel) ? cycleSel : cycleMonth(data, today));
+	const cycle = $derived(cycleShown ? portageCycle(data, txs, matches, cycleShown, today) : null);
 
 	/**
-	 * Deletes a typed Swile or culture voucher spend with the refund it was waiting for; the
-	 * identical spends typed after it move up one rank and their refunds follow.
+	 * One alert at a time (#469): the first to-do of the header is the page's alert, and the alert
+	 * colour follows it down the page to the place where it is done (the expense report to confirm,
+	 * the late transfer). With nothing to do, the alert is the tax: the balance while it is being
+	 * collected, else the withholding rate while a change can still land. Everything else is a state.
 	 */
-	function deleteVoucherSpend(id: string, voucher: 'swile' | 'culture') {
-		const list = voucher === 'swile' ? (data.swile ?? []) : data.cheques.depenses;
-		const spend = list.find((x) => x.id === id);
-		const twins = spend ? list.filter((x) => x.date === spend.date && x.montant === spend.montant && x.libelle === spend.libelle) : [];
-		const keys = twins.map((x) => txKey(voucherSpendEntry(x, voucher, voucherSpendRank(list, x))));
-		const at = twins.findIndex((x) => x.id === id);
-		if (at >= 0) dropClaim(keys[at]!);
-		if (voucher === 'swile') removeSwileSpend(id);
-		else removeVoucher(id);
-		for (let j = at + 1; at >= 0 && j < keys.length; j++) moveClaim(keys[j]!, keys[j - 1]!);
-	}
+	const lead = $derived(todos[0] ?? null);
+	const leadNote = $derived(lead?.action?.kind === 'note' ? lead.action.numero : null);
+	const leadTransfer = $derived(lead?.kind === 'transfer' ? lead.month : null);
+	const taxDue = $derived(!lead && !!yearTax && yearTax.balance > YEAR_TOLERANCE && fiscalPhase(yearTax.year, today) === 'settlement');
+	const rateToChange = $derived(!lead && !!yearTax && yearTax.balance > YEAR_TOLERANCE && fiscalPhase(yearTax.year, today) === 'rate' && yearTax.projectedMonths >= RATE_CHANGE_MIN_MONTHS);
 
-	/** Target rate typed in: empty = automatic neutral rate. */
+	/** Target rate typed in: empty = automatic rate. */
 	function onRateChange(el: HTMLInputElement) {
 		if (!el.value.trim()) return setTaxSetting({ taux: null });
 		const n = Number(el.value.replace(/[\s%]/g, '').replace(',', '.'));
@@ -115,13 +136,29 @@
 	let fileInput = $state<HTMLInputElement | null>(null);
 	let importing = $state(false);
 
-	/** The page hands its import action to the « ⚙ Portage » panel while it is shown. */
+	/** The page hands its import action and its settings to the « ⚙ Portage » panel while it is shown. */
 	$effect(() => {
 		setModuleActions('portage', { render: portageActions });
 		return () => clearModuleActions('portage');
 	});
 	let dragActive = $state(false);
 	let summaries = $state<string[]>([]);
+
+	/** « Récupérer »: one pass on the InfoPortage portal, then the import of what it brought. */
+	async function fetchPortal() {
+		const done = await syncInfoPortage(true);
+		if (done.length) summaries = done;
+		const st = infoPortageState.status;
+		if (st?.error || infoPortageState.error) return;
+		showToast(done.length ? `${done.length} document${done.length > 1 ? 's' : ''} InfoPortage importé${done.length > 1 ? 's' : ''}` : 'InfoPortage : rien de nouveau');
+	}
+	function connectPortal() {
+		uiState.moduleOptions = 'portage';
+		setTimeout(() => (document.querySelector('[aria-label="Identifiant InfoPortage"]') as HTMLInputElement | null)?.focus(), 350);
+	}
+	const portalTime = (iso: string) => new Date(iso).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+	const portalMonthShort = (month: string) => new Date(`${month}-01T12:00:00`).toLocaleDateString('fr-FR', { month: 'short' });
+	const portalMonth = (month: string) => formatMonth(month).split(' ')[0]!.toLowerCase();
 
 	async function handleFiles(list: FileList | null | undefined) {
 		const files = [...(list ?? [])].filter((f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'));
@@ -135,6 +172,14 @@
 		}
 	}
 
+	/** A to-do or a « to do » station of the cycle: open the file picker, or the expense report to confirm. */
+	function act(action: TodoAction) {
+		if (action.kind === 'import') return fileInput?.click();
+		noteSel = action.numero;
+		bringBackBlock('portage', 'notes');
+		requestAnimationFrame(() => document.getElementById('portage-notes')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
+	}
+
 	// ---------- Expense reports ----------
 	/** 'de septembre 2026' / 'd'octobre 2026'. */
 	const ofMonth = (month: string) => {
@@ -142,7 +187,25 @@
 		return /^[aeiouyéèêâh]/.test(name) ? `d'${name}` : `de ${name}`;
 	};
 	const txLabel = (tx: Transaction) => merchantLabel(tx.remittance_information) || cleanLabel(tx.remittance_information);
-	const txSummary = (tx: Transaction) => `${formatDate(purchaseDateFromLabel(tx))} · ${txLabel(tx)} · ${formatEUR(-signedAmount(tx))}`;
+	const plural = (n: number, word: string) => `${n} ${word}${n > 1 ? 's' : ''}`;
+	function doubtParts(r: MatchedLine): { short: string; long: string; exchange: boolean } | null {
+		const d = matchDoubt(r);
+		if (!d || !r.tx) return null;
+		const sign = d.gap > 0 ? '+' : '−';
+		const pct = `${Math.abs(d.pct).toLocaleString('fr-FR')} %`;
+		const amount = Math.abs(d.gap) < 0.005 ? 'même montant' : `${d.exchange ? 'change ' : ''}${sign}${formatEUR(Math.abs(d.gap))} (${pct})`;
+		const day = d.days === 0 ? 'même jour' : `${plural(Math.abs(d.days), 'jour')} ${d.days > 0 ? 'après' : 'avant'}`;
+		const rivals = d.others ? `${plural(d.others, 'autre achat')} possible${d.others > 1 ? 's' : ''}` : 'seul achat proche';
+		const long = [
+			`Carte : ${r.tx.remittance_information.join(' ')} · ${formatEUR(-signedAmount(r.tx))}`,
+			`Note de frais : ${formatEUR(r.ligne.montant)}${r.ligne.devise ? ` (${r.ligne.devise.montant.toLocaleString('fr-FR')} ${r.ligne.devise.code})` : ''}`,
+			Math.abs(d.gap) < 0.005 ? 'Même montant.' : d.exchange ? `La carte a payé ${formatEUR(Math.abs(d.gap))} ${d.gap > 0 ? 'de plus' : 'de moins'} (${pct}) : le change de ta banque (taux et frais), le relevé ne montre pas le montant en ${r.ligne.devise!.code}.` : `Écart de ${formatEUR(Math.abs(d.gap))} (${pct}) entre la carte et la note.`,
+			`Achat ${day === 'même jour' ? 'le même jour' : day} que la note.`,
+			d.others ? `${plural(d.others, 'autre achat')} de la carte ${d.others > 1 ? 'collent' : 'colle'} aussi : vérifie avec « modifier ».` : 'Aucun autre achat de la carte ne colle.'
+		].join('\n');
+		return { short: [amount, day, rivals].join(' · '), long, exchange: d.exchange };
+	}
+	const txSummary = (tx: Transaction) => `${formatDateShort(purchaseDateFromLabel(tx))} · ${txLabel(tx)} · ${formatEUR(-signedAmount(tx))}`;
 
 	/** Manual choice options: retained purchase + candidates. */
 	function options(r: MatchedLine): Transaction[] {
@@ -155,11 +218,11 @@
 	}
 
 	const STATUSES: Record<string, { label: string; cls: string }> = {
-		rapprochee: { label: 'rapprochée', cls: 'chip-accent' },
-		probable: { label: 'à confirmer', cls: 'chip-amber' },
+		rapprochee: { label: 'rapprochée', cls: 'chip-muted' },
+		probable: { label: 'à confirmer', cls: 'chip-todo' },
 		indemnite: { label: 'indemnité', cls: 'chip-muted' },
 		aucune: { label: 'pas d’achat CB', cls: 'chip-muted' },
-		introuvable: { label: 'achat introuvable', cls: 'chip-amber' }
+		introuvable: { label: 'achat introuvable', cls: 'chip-todo' }
 	};
 
 	/** Line whose manual choice is open. */
@@ -172,20 +235,20 @@
 		return !!r.tx && txKey(r.tx) === c;
 	}
 	const focusOnMount = (node: HTMLElement) => node.focus();
-	/** Lines still to confirm or without any purchase found, for the report header. */
-	const lineTally = (lines: MatchedLine[]) => ({ toConfirm: lines.filter((r) => r.etat === 'probable').length, missing: lines.filter((r) => r.etat === 'introuvable').length });
+	/** A report's lines in date order (the PDF lists them in its own order). */
+	const byDate = (lines: MatchedLine[]) => [...lines].sort((a, b) => a.ligne.date.localeCompare(b.ligne.date) || a.ligne.n - b.ligne.n);
 
-	/** Reports newest first; the rail shows one at a time (the newest by default) with a dot per month saying whether something is left to do. */
+	/** Reports newest first; the rail shows one at a time, by default the oldest with something left to do, else the newest. */
 	const notesDesc = $derived([...data.notes].reverse());
 	let noteSel = $state<string | null>(null);
 	pageSnapshot(
 		'portage',
-		() => ({ noteSel }),
+		() => ({ noteSel, cycleSel }),
 		(saved) => {
 			if (typeof saved?.noteSel === 'string') noteSel = saved.noteSel;
+			if (typeof saved?.cycleSel === 'string') cycleSel = saved.cycleSel;
 		}
 	);
-	const currentNote = $derived(notesDesc.find((n) => n.numero === noteSel) ?? notesDesc[0]);
 	const monthShort = new Intl.DateTimeFormat('fr-FR', { month: 'short', year: '2-digit' });
 	const noteLabel = (mois: string) => (/^\d{4}-(0[1-9]|1[0-2])$/.test(mois) ? monthShort.format(new Date(`${mois}-15T12:00:00`)) : mois);
 	/** Something left on the report: a line to confirm or a purchase not found. */
@@ -193,102 +256,108 @@
 		const t = lineTally(matches.get(numero) ?? []);
 		return t.toConfirm + t.missing > 0;
 	};
+	const defaultNote = $derived([...data.notes].find((n) => noteTodo(n.numero)) ?? notesDesc[0]);
+	const currentNote = $derived(notesDesc.find((n) => n.numero === noteSel) ?? defaultNote);
 	function stepNote(delta: -1 | 1) {
 		const at = notesDesc.findIndex((n) => n.numero === currentNote?.numero);
 		const next = notesDesc[at - delta];
 		if (next) noteSel = next.numero;
 	}
 	function onRailKey(e: KeyboardEvent) {
-		if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-			e.preventDefault();
-			stepNote(e.key === 'ArrowLeft' ? -1 : 1);
-		}
+		const step = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : monthStep(e);
+		if (!step) return;
+		e.preventDefault();
+		stepNote(step);
 	}
+	/**
+	 * The month keys (Réglages › Clavier) move the expense-report months while the pointer is over
+	 * their block, the month cycle otherwise.
+	 */
+	function onMonthKey(e: KeyboardEvent) {
+		const step = monthStep(e);
+		if (!step) return;
+		if (notesDesc.length > 1 && document.querySelector('[data-block="portage:notes"]')?.matches(':hover')) {
+			e.preventDefault();
+			stepNote(step);
+			return;
+		}
+		const at = cycleShown ? cycleList.indexOf(cycleShown) : -1;
+		const month = at >= 0 ? cycleList[at + step] : undefined;
+		if (!month) return;
+		e.preventDefault();
+		cycleSel = month;
+	}
+	/** Sideways scroll that brings a month of the rail into view: the page itself never moves. */
+	const scrollToShow = (rail: HTMLElement, chip: HTMLElement): number => {
+		const start = chip.offsetLeft - rail.offsetLeft;
+		return Math.min(start, Math.max(rail.scrollLeft, start + chip.offsetWidth - rail.clientWidth));
+	};
+
 	/** The month shown stays in view in the rail; when the rail has the keyboard, the focus follows it. */
 	$effect(() => {
 		const numero = currentNote?.numero;
 		if (!numero) return;
 		const chip = document.querySelector<HTMLElement>(`.ndf-rail-chip[data-note="${CSS.escape(numero)}"]`);
 		if (!chip) return;
-		chip.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-		if (chip.parentElement?.contains(document.activeElement)) chip.focus();
+		const rail = chip.parentElement;
+		if (rail) rail.scrollLeft = scrollToShow(rail, chip);
+		if (rail?.contains(document.activeElement)) chip.focus({ preventScroll: true });
 	});
 
-	// ---------- Culture vouchers ----------
-	const today = () => new Date().toISOString().slice(0, 10);
-	let cDate = $state(today());
-	let cAmount = $state('');
-	let cLabel = $state('');
-	let cCat = $state<CategoryId>('loisirs');
-	let creditOpen = $state(false);
-	const vouchers = $derived(data.cheques);
-	const voucherMoves = $derived(
-		[
-			...vouchers.credits.map((c) => ({ ...c, signe: 1, categoryId: undefined as CategoryId | undefined })),
-			...vouchers.depenses.map((d) => ({ ...d, signe: -1, categoryId: d.categoryId as CategoryId | undefined }))
-		].sort((a, b) => b.date.localeCompare(a.date))
-	);
-	const voucherMonths = $derived(statement?.mois.filter((m) => m.cheques) ?? []);
+	/** Tint of a block's card: a light wash of its colour in the top corner (#270). */
+	let luccaTried = false;
+	const tintOf = (kind: HeadingKind) => `--tint: ${headingColor(kind)};`;
 
-	function typedAmount(): number | null {
-		const n = Number(cAmount.replace(/\s/g, '').replace(',', '.'));
-		return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : null;
+	$effect(() => {
+		if (infoPortageState.documents === null) void loadPortageDocuments();
+	});
+	const docRows = $derived(documentRows(infoPortageState.documents ?? [], data));
+	let allDocs = $state(false);
+	const DOC_COLUMNS: readonly DocKind[] = ['paie', 'compte', 'ndf'];
+	const factText = (f: DocFact) => (typeof f.value === 'string' ? (/^\d{4}-\d{2}$/.test(f.value) ? formatMonth(f.value) : /^\d{4}-\d{2}-\d{2}$/.test(f.value) ? formatDate(f.value) : f.value) : f.unit === '%' ? `${f.value.toLocaleString('fr-FR')} %` : f.unit === 'j' ? `${f.value.toLocaleString('fr-FR')} j` : f.label === 'Lignes' || /nombre/.test(f.label) ? String(f.value) : formatEUR(f.value));
+	async function rentalFile() {
+		const r = await downloadRentalFile();
+		showToast(`Dossier location : ${r.files} document${r.files > 1 ? 's' : ''} ; ${r.missing} chose${r.missing > 1 ? 's' : ''} à ajouter toi-même (voir LISEZ-MOI)`);
 	}
 
-	function addSpend() {
-		const m = typedAmount();
-		if (!m || !cLabel.trim()) return;
-		addVoucherSpend({ date: cDate, montant: m, libelle: cLabel.trim(), categoryId: cCat });
-		cAmount = '';
-		cLabel = '';
+	async function fetchAllDocuments() {
+		infoPortageState.error = '';
+		const done = await syncInfoPortage(true, 'all');
+		const failure = infoPortageState.status?.error || infoPortageState.error;
+		showToast(done.length ? `InfoPortage : ${done.length} document${done.length > 1 ? 's' : ''} importé${done.length > 1 ? 's' : ''}` : failure ? `InfoPortage : ${failure}` : infoPortageState.status?.running ? 'InfoPortage : une récupération est déjà en cours, réessaie dans une minute' : 'InfoPortage : tout était déjà là');
 	}
 
-	function addCredit() {
-		const m = typedAmount();
-		if (!m) return;
-		addCultureVouchers({ date: cDate, montant: m, libelle: cLabel.trim() || formatMonth(cDate.slice(0, 7)) });
-		cAmount = '';
-		cLabel = '';
-		creditOpen = false;
+	function checkDocument(month: string, cell: DocCell) {
+		const title = `${DOC_LABELS[cell.kind][0]!.toUpperCase()}${DOC_LABELS[cell.kind].slice(1)} · ${formatMonth(month)}`;
+		void openDocView(
+			title,
+			async () => {
+				const res = await fetch(`/__data/documents?nom=${encodeURIComponent(cell.name)}`, { headers: LOCAL_HEADERS, cache: 'no-store' });
+				return res.ok ? res.blob() : null;
+			},
+			'Document introuvable dans le coffre.',
+			{ href: PORTAL_ORIGIN, label: 'Ouvrir InfoPortage ↗' },
+			cell.facts.length ? cell.facts.map((f) => ({ label: f.label, text: factText(f) })) : [{ label: 'Lu par l’app', text: 'rien : importe ce PDF (Portage › Importer)' }]
+		);
 	}
+	$effect(() => {
+		if (!luccaTried && isLuccaConnected() && luccaIsStale()) {
+			luccaTried = true;
+			void syncLucca();
+		}
+	});
 
-	/** Customisable blocks of the page (default order): the last month's header first. */
-	const BLOCKS = ['dernier', 'alertes', 'impot', 'attente', 'mois', 'notes', 'titres', 'cheques', 'regles'] as const;
-	/** Months with a known net salary (payslip, else statement), newest first: the header shows the first one. */
-	const netMonths = $derived(
-		monthRows.flatMap((r) => {
-			const net = r.p?.netPaye ?? r.a?.netApresImpot;
-			return net === undefined ? [] : [{ mois: r.mois, net, a: r.a, p: r.p }];
-		})
-	);
-	const latestRow = $derived(netMonths[0]);
-	const netRows = $derived([...netMonths].reverse().map((r) => ({ mois: r.mois, net: r.net })));
+	/** Customisable blocks of the page (default order): the header first. */
+	const BLOCKS = ['dernier', 'alertes', 'mois', 'notes', 'documents'] as const;
 
 	/** Optional elements of each block, all shown by default. */
-	const ALERTS_ELEMENTS: BlockElement[] = [
-		{ id: 'details', label: 'Explication de chaque alerte' },
-		{ id: 'annee', label: 'Ton année en un coup d’œil (revenu et impôt)' },
-		{ id: 'infos', label: "Messages d'information (pas seulement les alertes)" }
-	];
 	const LATEST_ELEMENTS: BlockElement[] = [
-		{ id: 'versement', label: 'Jours, date de versement et frais remboursés' },
-		{ id: 'barres', label: 'Net par mois' },
+		{ id: 'cycle', label: 'Le cycle du mois' },
 		{ id: 'flux', label: 'Où part la facture' }
 	];
-	const TAX_ELEMENTS: BlockElement[] = [
-		{ id: 'taux', label: 'Taux visé' },
-		{ id: 'detail', label: 'Provisions mois par mois' }
-	];
-	const PENDING_ELEMENTS: BlockElement[] = [
-		{ id: 'salaires', label: 'Salaires en route' },
-		{ id: 'frais', label: 'Notes de frais à rembourser' },
-		{ id: 'reserve', label: 'Réserve financière' },
-		{ id: 'client', label: 'Factures du client en attente' }
-	];
 	const MONTHS_ELEMENTS: BlockElement[] = [
-		{ id: 'activite', label: 'Jours, frais de gestion et réserve' },
-		{ id: 'brut', label: 'Brut et impôt' },
-		{ id: 'extras', label: 'Frais remboursés et titres-resto' },
+		{ id: 'jours', label: 'Jours' },
+		{ id: 'impot', label: 'Impôt' },
 		{ id: 'virement', label: 'Virement reçu' }
 	];
 	const NOTES_ELEMENTS: BlockElement[] = [
@@ -298,38 +367,42 @@
 		{ id: 'choix', label: 'Choix manuel du rapprochement' },
 		{ id: 'unparun', label: 'Un mois à la fois (sinon toutes les notes à la suite)' }
 	];
-	const MEAL_VOUCHERS_ELEMENTS: BlockElement[] = [
-		{ id: 'tickets', label: 'Nombre et valeur des tickets' },
-		{ id: 'detail', label: 'Part employeur et compléments CB' }
-	];
-	const CULTURE_VOUCHERS_ELEMENTS: BlockElement[] = [
-		{ id: 'activite', label: "Ligne du compte d'activité" },
-		{ id: 'formulaire', label: "Formulaire d'ajout" },
-		{ id: 'mouvements', label: 'Historique des chèques' }
-	];
-	const RULES_ELEMENTS: BlockElement[] = [
-		{ id: 'frais', label: 'Notes de frais et télétravail' },
-		{ id: 'avantages', label: 'Titres-restaurant et chèques culture' },
-		{ id: 'impot', label: 'Impôt' },
-		{ id: 'soldes', label: 'Soldes bancaires' }
-	];
-
 	/** Number of real alerts (not information messages): shown in the block title, even collapsed. */
 	const alertCount = $derived(alerts.filter((a) => a.niveau === 'alerte').length);
-	const alertsTitle = $derived(alertCount > 0 ? `Alertes impôt (${alertCount})` : 'Alertes impôt');
 	/**
-	 * Tax alert block hidden while an alert is active: a one-line reminder stays on the page (and the
-	 * « ! » in the sidebar), so the alert never disappears silently.
+	 * Tax tile hidden while an alert is active: a one-line reminder stays on the page (and the « ! »
+	 * in the sidebar), so the alert never disappears silently.
 	 */
 	const alertHidden = $derived(alertCount > 0 && isStored('portage', 'alertes'));
+	/** Messages beside the year's estimate (the regularisation reminder), or every alert when the year is not estimated. */
+	const otherAlerts = $derived(alerts.filter((a) => !(yearTax && a.annee)));
 
-	/** Top-ups paid by card when the Swile balance is not enough (already in Alimentation). */
-	function swileTopUps(month: string): number {
-		return txs
-			.filter((t) => t.booking_date.startsWith(month) && /SWILE/i.test(t.remittance_information.join(' ')))
-			.reduce((s, t) => s - signedAmount(t), 0);
+	/** One month of the table in a tooltip: what the columns leave out. */
+	function rowTitle(r: (typeof monthRows)[number]): string {
+		const a = r.a;
+		const p = r.p;
+		const gross = p?.brut ?? a?.brut;
+		const setAside = a ? monthSetAside(a) : null;
+		const paid = p?.netPaye ?? a?.netApresImpot;
+		const refunded = Math.abs(p ? p.rembFrais : (a?.rembFrais ?? 0));
+		const meals = p?.titresRestaurant;
+		return [
+			paid !== undefined ? `Virement ${formatEUR(paid)}${refunded ? `, dont ${formatEUR(refunded)} de frais remboursés` : ''}` : formatMonth(r.mois),
+			gross !== undefined ? `Brut ${formatEUR(gross)}` : '',
+			a?.fraisGestion !== undefined ? `Frais de gestion ${formatEUR(Math.abs(a.fraisGestion))}` : '',
+			setAside && setAside.total ? `Réserve et provision ${formatEUR(setAside.total)}` : '',
+			meals && meals.nombre ? `Titres-restaurant ${meals.nombre} × ${formatEUR((meals.partSalariale + meals.partPatronale) / meals.nombre)}` : ''
+		]
+			.filter(Boolean)
+			.join('\n');
 	}
+	const withheldOf = (r: (typeof monthRows)[number]) => {
+		const v = r.p?.pas?.montant ?? r.a?.impot;
+		return v === undefined ? undefined : Math.abs(v);
+	};
 </script>
+
+<svelte:window onkeydown={onMonthKey} />
 
 <section
 	class="min-h-[60vh]"
@@ -348,11 +421,26 @@
 		void handleFiles(e.dataTransfer?.files);
 	}}
 >
-	<header class="mb-4 flex flex-wrap items-end justify-between gap-3">
-		<div>
-			<PageTitle title="Portage" />
-		</div>
-		<div class="flex items-center gap-2">
+	<PageHeader title="Portage" class="mb-4">
+		{#snippet summary()}
+			{#if isInfoPortageConnected()}
+				{@const st = infoPortageState.status}
+				<p class="meta-xs mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5" role="status" title="Du dernier jour du mois au 5, le serveur regarde toutes les 30 minutes si les documents du mois sont sur le portail InfoPortage, puis l'app les importe comme un dépôt de PDF">
+					<span>InfoPortage</span>
+					{#if infoPortageState.syncing || st?.running}
+						<span>· récupération…</span>
+					{:else if st?.error || infoPortageState.error}
+						<span style="color: var(--amber);">· {st?.error || infoPortageState.error}</span>
+					{:else if st?.checkedAt && st.month}
+						<span>· vu {portalTime(st.checkedAt)} · {portalMonth(st.month)} :</span>
+						{#if st.missing.length === 0}<span>tout est là</span>{:else}<span>manque {st.missing.map((k) => DOC_LABELS[k]).join(', ')}</span>{/if}
+					{:else}
+						<span>· pas encore vérifié depuis le démarrage du serveur</span>
+					{/if}
+				</p>
+			{/if}
+		{/snippet}
+		{#snippet tools()}
 			<input
 				bind:this={fileInput}
 				type="file"
@@ -365,9 +453,26 @@
 					(e.target as HTMLInputElement).value = '';
 				}}
 			/>
+			{@const st = infoPortageState.status}
+			{@const fetching = infoPortageState.syncing || !!st?.running}
+			{#if isInfoPortageConnected()}
+				<button
+					type="button"
+					class="btn btn-secondary btn-sm flex items-center gap-1.5"
+					disabled={fetching}
+					title={st?.month ? `Regarder maintenant sur le portail InfoPortage : ${portalMonth(st.month)}, ${3 - st.missing.length} document${3 - st.missing.length > 1 ? 's' : ''} sur 3 (fiche de paie, compte d'activité, note de frais)` : 'Regarder maintenant sur le portail InfoPortage et importer ce qui est nouveau'}
+					onclick={() => void fetchPortal()}
+				>
+					<svg class:portal-spin={fetching} width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 3v6h-6" /></svg>
+					{fetching ? 'Récupération…' : 'Récupérer'}
+					{#if st?.month && !fetching}<span class="num meta-xs">{portalMonthShort(st.month)} {3 - st.missing.length}/3</span>{/if}
+				</button>
+			{:else}
+				<button type="button" class="btn btn-secondary btn-sm" title="Enregistrer ton compte InfoPortage pour récupérer seul la paie, le compte d'activité et la note de frais en début de mois" onclick={connectPortal}>Connecter InfoPortage</button>
+			{/if}
 			<ModuleOptionsButton module="portage" />
-		</div>
-	</header>
+		{/snippet}
+	</PageHeader>
 
 	{#if summaries.length}
 		<ul class="card mb-3 p-3 text-[12px]" aria-live="polite">
@@ -400,186 +505,71 @@
 			{#each orderedIds('portage', BLOCKS) as id (id)}
 				{#if id === 'dernier'}
 					{#if latestRow}
-						<Block page="portage" {id} defaults={BLOCKS} title="Dernier mois" size="XL" sizes={['L', 'XL']} elements={LATEST_ELEMENTS} bare>
+						<Block page="portage" {id} defaults={BLOCKS} title="Le mois en portage" size="XL" elements={LATEST_ELEMENTS} bare>
 							{#snippet children(show)}
-								<PortageHero {statement} row={latestRow} rows={netRows} {show} />
+								<PortageHero {statement} row={latestRow} {reserve} {next} {todos} {cycle} months={cycleList} onMonth={(m) => (cycleSel = m)} onAction={act} {show} />
 							{/snippet}
 						</Block>
 					{/if}
 				{:else if id === 'alertes'}
-					{#if alerts.length}
-						<Block page="portage" {id} defaults={BLOCKS} title={alertsTitle} size="XL" sizes={['M', 'L', 'XL']} elements={ALERTS_ELEMENTS}>
-							{#snippet children(show)}
-								{@const shownAlerts = alerts.filter((a) => a.niveau === 'alerte' || show('infos'))}
-								<h2 class="label-xs">Prélèvement à la source</h2>
-								{#if shownAlerts.length}
-									<div class="mt-2 space-y-2">
-										{#each shownAlerts as a, i (i)}
-											<!-- Withholding tax: rate increase or rate too low for the current salary -->
-											<div
-												class="border-l-4 pl-3 text-[13px]"
-												role={a.niveau === 'alerte' ? 'alert' : 'status'}
-												style="border-left-color: {a.niveau === 'alerte' ? 'var(--amber)' : 'var(--accent)'};"
-											>
-												<p class="font-medium" style={a.niveau === 'alerte' ? 'color: var(--amber);' : ''}>{a.niveau === 'alerte' ? '⚠ ' : ''}{maskAmounts(a.titre)}</p>
-												{#if show('details') && !(a.annee && show('annee'))}<p class="meta-xs mt-0.5">{maskAmounts(a.detail)}</p>{/if}
-											</div>
-										{/each}
-									</div>
+					{#if yearTax || alerts.length}
+						<Block page="portage" {id} defaults={BLOCKS} class="block-tint" style={tintOf('impot')} title="Impôt" size="M">
+							{#snippet children()}
+								{#if yearTax}
+									<PortageTaxYear year={yearTax} rate={lastRate} provisions={yearProvisions} target={targetRate} change={rateChange} due={taxDue} act={rateToChange} />
 								{:else}
-									<p class="meta-xs mt-1">Aucune alerte : {alerts.length} message{alerts.length > 1 ? 's' : ''} d'information masqué{alerts.length > 1 ? 's' : ''}.</p>
+									<a href="/impot" class="label-xs label-marked hover:underline"><HeadingMark kind="impot" />Impôt</a>
 								{/if}
-								{#if show('annee') && yearTax}
-									<PortageTaxYear year={yearTax} rate={lastRate} provisioned={yearProvisioned} change={rateChange} />
+								{#if otherAlerts.length}
+									<ul class="mt-2 space-y-1 text-[12px]">
+										{#each otherAlerts as a, i (i)}
+											<!-- Withholding tax: rate change, rate too low, regularisation reminder; the detail in the tooltip -->
+											<li class="flex items-baseline gap-2" role={a.niveau === 'alerte' ? 'alert' : 'status'} title={`${maskAmounts(a.titre)}\n${maskAmounts(a.detail)}`}>
+												<span class="inline-block h-1.5 w-1.5 shrink-0 rounded-full" style="background-color: {a.niveau !== 'alerte' ? 'var(--gain)' : lead ? 'color-mix(in srgb, var(--text) 45%, transparent)' : 'var(--amber)'};" aria-hidden="true"></span>
+												<span>{maskAmounts(a.titre)}</span>
+											</li>
+										{/each}
+									</ul>
 								{/if}
-								<a href="/impot" class="meta-xs mt-2 inline-block underline" onclick={() => yearTax && setTaxSettings({ year: yearTax.year })}>{yearTax ? `Détail du calcul de ${yearTax.year} sur la page Impôt →` : 'Estimer l’impôt de l’année et la régularisation →'}</a>
 							{/snippet}
 						</Block>
 					{/if}
-				{:else if id === 'impot'}
-					{#if data.paies.some((p) => p.pas)}
-						<Block page="portage" {id} defaults={BLOCKS} title="Provision d'impôt" size="XL" sizes={['M', 'L', 'XL']} elements={TAX_ELEMENTS}>
-							{#snippet children(show)}
-								<!-- Tax provision: the part not withheld, counted each month as 'Impôts' spending -->
-								<div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-[13px]">
-									<h2 class="label-xs">Provision d'impôt</h2>
-									<label class="flex cursor-pointer items-center gap-1.5 font-medium">
-										<input type="checkbox" checked={data.impot?.provision !== false} onchange={(e) => setTaxSetting({ provision: e.currentTarget.checked })} />
-										Mettre de côté l'impôt pas prélevé
-									</label>
-									{#if show('taux')}
-										<label class="text-secondary flex items-center gap-1.5">
-											taux visé
-											<input
-												type="text"
-												inputmode="decimal"
-												class="input-surface tabular w-16 text-right"
-												value={rateText}
-												onchange={(e) => onRateChange(e.currentTarget)}
-												aria-label="Taux d'impôt visé (%)"
-											/>
-											%
-										</label>
-										{#if data.impot?.taux !== undefined}
-											<button type="button" class="btn btn-ghost btn-sm" onclick={() => setTaxSetting({ taux: null })}>{yearTax?.portageRate != null ? 'revenir au taux de l’année' : 'revenir au taux neutre'}</button>
-										{:else if targetSource === 'annee'}
-											<span class="meta-xs">= moyenne de ton année {yearTax?.year} : sa part d’impôt ÷ tes salaires du portage (page Impôt)</span>
-										{:else}
-											<span class="meta-xs">= taux neutre de ton dernier salaire</span>
-										{/if}
-									{/if}
-									{#if show('detail')}
-										<span class="meta-xs tabular ml-auto">
-											{#if data.impot?.provision === false}
-												désactivée : ton budget ne compte que l'impôt prélevé
-											{:else if provisions.length}
-												{provisions.map((p) => `${formatMonth(p.mois)} ${formatEUR(p.montant)}`).join(' · ')} → {formatEUR(totalProvisions)} en dépense « Impôts »
-											{:else}
-												rien à mettre de côté : le taux prélevé suffit
-											{/if}
-										</span>
-									{/if}
-								</div>
-							{/snippet}
-						</Block>
-					{/if}
-				{:else if id === 'attente'}
-					<Block page="portage" {id} defaults={BLOCKS} title="Argent qui t'attend" size="M" sizes={['S', 'M', 'L', 'XL']} elements={PENDING_ELEMENTS}>
-						{#snippet children(show)}
-							<div class="flex items-baseline justify-between gap-2">
-								<h2 class="label-xs">Argent qui t'attend</h2>
-								<p class="tabular text-[13px] font-medium">{formatEUR(totalPending)}</p>
-							</div>
-							<ul class="mt-2 divide-y divide-[var(--border-subtle)] text-[13px]">
-								{#if show('salaires')}
-									{#each pending.salaires as s (s.mois)}
-										<li class="flex items-center gap-3 py-1.5">
-											<span class="min-w-0 flex-1">Salaire {ofMonth(s.mois)} <span class="meta-xs">versé{s.datePaiement ? ` le ${formatDate(s.datePaiement)}` : ''}, pas encore sur ton compte</span></span>
-											<span class="tabular font-medium">{formatEUR(s.montant)}</span>
-										</li>
-									{/each}
-								{/if}
-								{#if show('frais')}
-									{#each pending.frais as f (f.numero)}
-										<li class="flex items-center gap-3 py-1.5">
-											<span class="min-w-0 flex-1">Note de frais {ofMonth(f.mois)} <span class="meta-xs">remboursée avec le salaire {ofMonth(f.salaire)}</span></span>
-											<span class="tabular font-medium">{formatEUR(f.montant)}</span>
-										</li>
-									{/each}
-								{/if}
-								{#if show('reserve') && pending.reserve}
-									<li class="flex items-center gap-3 py-1.5">
-										<span class="min-w-0 flex-1">Réserve financière <span class="meta-xs">à toi, récupérable sur demande ou en fin de contrat</span></span>
-										<span class="tabular font-medium">{formatEUR(pending.reserve)}</span>
-									</li>
-								{/if}
-								{#if show('client') && pending.client}
-									<li class="flex items-center gap-3 py-1.5">
-										<span class="min-w-0 flex-1">Factures pas encore payées par le client <span class="meta-xs">{pending.delaiClient ? `paiement à ${pending.delaiClient}` : ''} · déjà comptées dans tes salaires</span></span>
-										<span class="tabular text-secondary">{formatEUR(pending.client)}</span>
-									</li>
-								{/if}
-							</ul>
-						{/snippet}
-					</Block>
 				{:else if id === 'mois'}
 					{#if monthRows.length}
-						<Block page="portage" {id} defaults={BLOCKS} title="Mois par mois" size="XL" sizes={['L', 'XL']} elements={MONTHS_ELEMENTS}>
+						<Block page="portage" {id} defaults={BLOCKS} class="block-tint" style={tintOf('mois')} title="Mois par mois" size="M" elements={MONTHS_ELEMENTS}>
 							{#snippet children(show)}
-								{@const showActivity = show('activite')}
-								{@const showGross = show('brut')}
-								{@const showExtras = show('extras')}
+								{@const showDays = show('jours')}
+								{@const showTax = show('impot')}
 								{@const showTransfer = show('virement')}
-								{@const columns = 3 + (showActivity ? 3 : 0) + (showGross ? 2 : 0) + (showExtras ? 2 : 0) + (showTransfer ? 1 : 0)}
-								<h2 class="label-xs">Mois par mois</h2>
+								<h2 class="label-xs label-marked"><HeadingMark kind="mois" />Mois par mois</h2>
 								<div class="mt-2 overflow-x-auto">
-									<table class="w-full text-[12px] whitespace-nowrap" style="min-width: {columns * 70}px;">
+									<table class="w-full text-[12px] whitespace-nowrap">
 										<thead>
 											<tr class="text-left text-secondary">
 												<th class="colle py-1 pr-2 font-normal">Mois</th>
-												{#if showActivity}<th class="py-1 pr-2 text-right font-normal">Jours</th>{/if}
+												{#if showDays}<th class="py-1 pr-2 text-right font-normal">Jours</th>{/if}
 												<th class="py-1 pr-2 text-right font-normal">CA HT</th>
-												{#if showActivity}
-													<th class="py-1 pr-2 text-right font-normal">Frais gestion</th>
-													<th class="py-1 pr-2 text-right font-normal">Réserve</th>
-												{/if}
-												{#if showGross}
-													<th class="py-1 pr-2 text-right font-normal">Brut</th>
-													<th class="py-1 pr-2 text-right font-normal">Impôt</th>
-												{/if}
-												<th class="py-1 pr-2 text-right font-normal">Net versé</th>
-												{#if showExtras}
-													<th class="py-1 pr-2 text-right font-normal">dont frais</th>
-													<th class="py-1 pr-2 text-right font-normal">Titres-resto</th>
-												{/if}
+												<th class="py-1 pr-2 text-right font-normal" title="Salaire net, sans les frais remboursés">Net</th>
+												{#if showTax}<th class="py-1 pr-2 text-right font-normal">Impôt</th>{/if}
 												{#if showTransfer}<th class="py-1 text-right font-normal">Virement</th>{/if}
 											</tr>
 										</thead>
 										<tbody class="divide-y divide-[var(--border-subtle)]">
 											{#each monthRows as l (l.mois)}
-												<tr>
+												{@const net = netSalary(l.a, l.p)}
+												{@const withheld = withheldOf(l)}
+												<tr title={rowTitle(l)}>
 													<td class="colle py-1.5 pr-2 font-medium whitespace-nowrap">{formatMonth(l.mois)}</td>
-													{#if showActivity}<td class="tabular py-1.5 pr-2 text-right">{l.a?.jours ?? '—'}</td>{/if}
+													{#if showDays}<td class="tabular py-1.5 pr-2 text-right">{l.a?.jours ?? '—'}</td>{/if}
 													<td class="tabular py-1.5 pr-2 text-right">{l.a?.ca !== undefined ? formatEUR(l.a.ca) : '—'}</td>
-													{#if showActivity}
-														<td class="tabular py-1.5 pr-2 text-right text-secondary">{l.a?.fraisGestion !== undefined ? formatEUR(l.a.fraisGestion) : '—'}</td>
-														<td class="tabular py-1.5 pr-2 text-right text-secondary">{l.a?.reserve !== undefined ? formatEUR(-l.a.reserve) : '—'}</td>
-													{/if}
-													{#if showGross}
-														<td class="tabular py-1.5 pr-2 text-right">{(l.p?.brut ?? l.a?.brut) !== undefined ? formatEUR((l.p?.brut ?? l.a?.brut)!) : '—'}</td>
-														<td class="tabular py-1.5 pr-2 text-right text-secondary">{(l.p?.pas?.montant ?? l.a?.impot) !== undefined ? formatEUR((l.p?.pas?.montant ?? l.a?.impot)!) : '—'}</td>
-													{/if}
-													<td class="tabular py-1.5 pr-2 text-right font-medium">{(l.p?.netPaye ?? l.a?.netApresImpot) !== undefined ? formatEUR((l.p?.netPaye ?? l.a?.netApresImpot)!) : '—'}</td>
-													{#if showExtras}
-														<td class="tabular py-1.5 pr-2 text-right text-secondary">{(l.p?.rembFrais ?? l.a?.rembFrais) ? formatEUR((l.p?.rembFrais ?? l.a?.rembFrais)!) : '—'}</td>
-														<td class="tabular py-1.5 pr-2 text-right">{l.p?.titresRestaurant ? `${l.p.titresRestaurant.nombre} · ${formatEUR(l.p.titresRestaurant.partSalariale + l.p.titresRestaurant.partPatronale)}` : '—'}</td>
-													{/if}
+													<td class="tabular py-1.5 pr-2 text-right font-medium">{net !== undefined ? formatEUR(net) : '—'}</td>
+													{#if showTax}<td class="tabular py-1.5 pr-2 text-right text-secondary" title={l.p?.pas ? `Taux ${formatPct(l.p.pas.taux, 1)}` : undefined}>{withheld !== undefined ? formatEUR(withheld) : '—'}</td>{/if}
 													{#if showTransfer}
 														<td class="py-1.5 text-right">
 															{#if l.vir}
-																<span class="chip chip-accent px-1.5 py-0 text-[10px]" title={l.vir.remittance_information.join(' ')}>reçu le {formatDate(l.vir.booking_date)}</span>
+																<span class="chip chip-received px-1.5 py-0 text-[10px]" title="{formatEUR(Number(l.vir.transaction_amount.amount))} reçus le {formatDate(l.vir.booking_date)}">reçu {formatDateShort(l.vir.booking_date, Number(l.vir.booking_date.slice(0, 4)))}</span>
 															{:else if l.p}
-																<span class="chip chip-amber px-1.5 py-0 text-[10px]">attendu</span>
+																<span class="chip {leadTransfer === l.mois ? 'chip-amber' : 'chip-todo'} px-1.5 py-0 text-[10px]" title="{formatEUR(l.p.netPaye)} attendus{l.p.datePaiement ? ` le ${formatDate(l.p.datePaiement)}` : ''}{bank ? `\nRelevé bancaire au ${formatDate(bank)}` : ''}">attendu</span>
 															{:else}
 																<span class="text-secondary">—</span>
 															{/if}
@@ -595,13 +585,15 @@
 					{/if}
 				{:else if id === 'notes'}
 					{#if data.notes.length}
-						<Block page="portage" {id} defaults={BLOCKS} title="Notes de frais" size="XL" sizes={['L', 'XL']} elements={NOTES_ELEMENTS}>
+						<Block page="portage" {id} defaults={BLOCKS} class="block-tint" style={tintOf('notes')} title="Notes de frais" size="L" elements={NOTES_ELEMENTS}>
 							{#snippet children(show)}
 								{@const showPurchase = show('achat')}
 								{@const showChoice = show('choix')}
 								{@const oneByOne = show('unparun') && notesDesc.length > 1}
-								<div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-									<h2 class="label-xs">Notes de frais</h2>
+								<div id="portage-notes" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+									<h2 class="label-xs label-marked"><HeadingMark kind="notes" />Notes de frais</h2>
+									{#if isLuccaConnected()}<button type="button" class="btn btn-ghost btn-sm" title="Brouillon Lucca d’une dépense sans achat carte (télétravail, forfait…) ; pour un achat : clic droit dans Transactions" onclick={() => openLuccaDraft()}>+ Note Lucca</button>{/if}
+									{#if isLuccaConnected()}<a class="btn btn-ghost btn-sm" href={LUCCA_CLAIMS_URL} target="_blank" rel="noopener" title="Tes notes de frais dans Lucca : valider, envoyer, suivre">Lucca ↗</a>{/if}
 									{#if oneByOne}
 										<!-- One month at a time: a rail of months, a dot on those with something left to do, arrows and ← → to move -->
 										<nav class="ndf-rail" aria-label="Mois des notes de frais">
@@ -610,7 +602,7 @@
 												{#each [...notesDesc].reverse() as n (n.numero)}
 													{@const todo = noteTodo(n.numero)}
 													<button type="button" role="tab" data-note={n.numero} class="ndf-rail-chip {n.numero === currentNote?.numero ? 'is-current' : ''}" aria-selected={n.numero === currentNote?.numero} tabindex={n.numero === currentNote?.numero ? 0 : -1} title="{formatMonth(n.mois)} · {formatEUR(n.total)}{todo ? ' · à traiter' : ''}" onclick={() => (noteSel = n.numero)}>
-														{noteLabel(n.mois)}{#if todo}<i class="ndf-rail-dot" aria-label="à traiter"></i>{/if}
+														{noteLabel(n.mois)}{#if todo}<i class="ndf-rail-dot" class:is-lead={n.numero === leadNote} aria-label="à traiter"></i>{/if}
 													</button>
 												{/each}
 											</div>
@@ -618,36 +610,71 @@
 										</nav>
 									{/if}
 								</div>
+								{#if luccaState.error}<p class="meta-xs mt-1" style="color: var(--amber);" role="alert">Lucca : {luccaState.error}</p>{/if}
+								{@const pro = getProPurchases()}
+								{@const claimMonth = todayIso().slice(0, 7)}
+								{@const claim = claimGauge(data.notes, pro.map((t) => ({ date: purchaseDateFromLabel(t), amount: -signedAmount(t) })), claimMonth)}
+								{#if claim}
+									<div class="mt-2" title="Ce que tu as déclaré pour ce mois, face aux achats pro repérés et pas encore déclarés">
+										<p class="flex flex-wrap items-baseline gap-x-2 text-[12px]">
+											<span class="tabular font-medium">≈ {formatEUR(claim.declared)}</span>
+											<span class="meta-xs">note {ofMonth(claimMonth)}, avec le salaire {ofMonth(shiftPortageMonth(claimMonth, 1))}</span>
+											<span class="min-w-0 flex-1"></span>
+											<span class="meta-xs">{claim.toDeclare > 0 ? `encore ${formatEUR(claim.toDeclare)} à déclarer` : 'tout est déclaré'}</span>
+										</p>
+										<div class="claim-gauge mt-1" role="img" aria-label="{Math.round(claim.share * 100)} % déclaré"><i style="width: {claim.share * 100}%"></i></div>
+									</div>
+								{/if}
+								{#if pro.length}
+									<div id="a-declarer" class="pro-box mt-2 rounded-md border p-2 text-[12px]">
+										<p class="meta-xs">À déclarer · {pro.length} achat{pro.length > 1 ? 's' : ''} chez des commerçants que tu déclares d’habitude, dans aucune note</p>
+										<ul class="mt-1 divide-y divide-[var(--border-subtle)]">
+											{#each pro.slice(0, 6) as t (txKey(t))}
+												<li class="flex items-center gap-2 py-1">
+													<span class="tabular w-14 flex-none whitespace-nowrap text-secondary">{formatDateShort(purchaseDateFromLabel(t))}</span>
+													<span class="min-w-0 flex-1 truncate" title={t.remittance_information.join(' ')}>{merchantLabel(t.remittance_information)}</span>
+													<span class="tabular flex-none">{formatEUR(-signedAmount(t))}</span>
+													{#if isLuccaConnected()}<button type="button" class="btn btn-secondary btn-sm" onclick={() => openLuccaDraft(t)}>Brouillon</button>{/if}
+													<button type="button" class="ndf-tool" title="Achat personnel : ne plus le proposer" onclick={() => ignorePurchase(txKey(t))}>ignorer</button>
+												</li>
+											{/each}
+										</ul>
+										{#if pro.length > 6}<p class="meta-xs mt-1">+ {pro.length - 6} autres</p>{/if}
+									</div>
+								{/if}
 								{#each oneByOne ? (currentNote ? [currentNote] : []) : notesDesc as note (note.numero)}
-									{@const lines = matches.get(note.numero) ?? []}
+									{@const lines = byDate(matches.get(note.numero) ?? [])}
 									{@const tally = lineTally(lines)}
-									<div class="mt-3 @container" role={oneByOne ? 'tabpanel' : undefined}>
-										<p class="ndf-head">
+									<div class="mt-2 @container" role={oneByOne ? 'tabpanel' : undefined}>
+										<p class="ndf-head" title={isLuccaReport(note) ? `Lucca · ${note.etat ?? ''}` : `N° ${note.numero}${note.etat ? ` · ${note.etat.toLowerCase()}` : ''}\nRemboursée avec le salaire ${ofMonth(shiftPortageMonth(note.mois, 1))}`}>
 											<span class="font-medium">{formatMonth(note.mois)}</span>
-											<span class="meta-xs min-w-0 flex-1">n° {note.numero}{note.etat ? ` · ${note.etat.toLowerCase()}` : ''} · remboursée avec le salaire {ofMonth(shiftPortageMonth(note.mois, 1))}</span>
-											{#if tally.toConfirm}<span class="chip chip-amber px-1.5 py-0 text-[10px]">{tally.toConfirm} à confirmer</span>{/if}
-											{#if tally.missing}<span class="chip chip-amber px-1.5 py-0 text-[10px]">{tally.missing} introuvable{tally.missing > 1 ? 's' : ''}</span>{/if}
+											<span class="min-w-0 flex-1"></span>
+											{#if isLuccaReport(note)}<span class="chip chip-outline px-1.5 py-0 text-[10px]" title="Note déclarée dans Lucca{note.declareeLe ? ` le ${formatDateShort(note.declareeLe)}` : ''}, en attendant le PDF de fin de mois qui la remplacera">{note.etat}</span>{#if /cr[ée]{2}e|created/i.test(note.etat ?? '')}<a class="chip chip-accent px-1.5 py-0 text-[10px]" href={LUCCA_CLAIMS_URL} target="_blank" rel="noopener" title="La note est créée mais pas encore envoyée : ouvre Lucca pour la valider">Valider dans Lucca ↗</a>{/if}{/if}
+											{#if tally.toConfirm}<span class="chip chip-muted px-1.5 py-0 text-[10px]">{tally.toConfirm} à confirmer</span>{/if}
+											{#if tally.missing}<span class="chip chip-muted px-1.5 py-0 text-[10px]">{tally.missing} introuvable{tally.missing > 1 ? 's' : ''}</span>{/if}
 											<span class="tabular font-medium">{formatEUR(note.total)}</span>
 										</p>
-										<!-- One calm row per expense: the purchase found (or the state) on the right, the manual choice behind « modifier » -->
+										<!-- One calm row per expense, in date order: the purchase found (or the state) on the right, the manual choice behind « modifier » -->
 										<ul class="divide-y divide-[var(--border-subtle)] text-[12px]">
 											{#each lines as r (r.ligne.id)}
 												{@const manual = manualApplied(r)}
 												{@const open = editing === r.ligne.id}
 												<li class="ligne-ndf">
-													<span class="ndf-date tabular whitespace-nowrap text-secondary">{formatDate(r.ligne.date)}</span>
-													<span class="ndf-nature min-w-0 truncate" title={r.ligne.commentaire ? `${r.ligne.nature} · ${r.ligne.commentaire}` : r.ligne.nature}>{r.ligne.nature}{#if show('commentaires') && r.ligne.commentaire}<span class="meta-xs"> · {r.ligne.commentaire}</span>{/if}</span>
-													<span class="ndf-montant tabular text-right">{formatEUR(r.ligne.montant)}{#if show('devises') && r.ligne.devise}<span class="meta-xs"> · {r.ligne.devise.montant.toLocaleString('fr-FR')} {r.ligne.devise.code}</span>{/if}</span>
+													<span class="ndf-date tabular whitespace-nowrap text-secondary" title={formatDate(r.ligne.date)}>{formatDateShort(r.ligne.date, Number(note.mois.slice(0, 4)))}</span>
+													<span class="ndf-nature flex min-w-0 items-center gap-1.5"><MerchantMark label={`${r.tx ? r.tx.remittance_information.join(' ') : ''} ${r.ligne.commentaire ?? ''} ${r.ligne.nature}`} id={HEADING_CATEGORY.notes} size={18} /><span class="min-w-0 truncate" title={r.ligne.commentaire ? `${r.ligne.nature} · ${r.ligne.commentaire}` : r.ligne.nature}>{r.ligne.nature}{#if show('commentaires') && r.ligne.commentaire}{' '}<span class="meta-xs">· {r.ligne.commentaire}</span>{/if}</span>{#if r.ligne.recus?.length && isLuccaConnected()}<button type="button" class="ndf-receipt flex-none" title="Ouvrir le justificatif envoyé à Lucca" aria-label="Justificatif de la ligne {r.ligne.n}" onclick={() => void openLuccaReceipt(r.ligne.recus![0]!, `${r.ligne.nature} · ${formatDateShort(r.ligne.date)} · ${formatEUR(r.ligne.montant)}`, LUCCA_CLAIMS_URL)}>PDF</button>{/if}</span>
+													<span class="ndf-montant tabular text-right">{formatEUR(r.ligne.montant)}{#if show('devises') && r.ligne.devise}{' '}<span class="meta-xs">· {r.ligne.devise.montant.toLocaleString('fr-FR')} {r.ligne.devise.code}</span>{/if}</span>
 													<span class="ndf-achat">
 														{#if r.etat === 'rapprochee' && r.tx}
 															<span class="ndf-ok" role="img" aria-label="rapprochée">✓</span>
 															{#if showPurchase}<span class="meta-xs min-w-0 truncate" title={r.tx.remittance_information.join(' ')}>{txSummary(r.tx)}</span>{/if}
 														{:else if r.etat === 'probable' && r.tx}
-															<span class="chip chip-amber flex-none px-1.5 py-0 text-[10px]">à confirmer</span>
-															{#if showPurchase}<span class="meta-xs min-w-0 truncate" title={r.tx.remittance_information.join(' ')}>{txSummary(r.tx)}</span>{/if}
+															{@const doubt = doubtParts(r)}
+															<span class="chip {note.numero === leadNote ? 'chip-amber' : 'chip-todo'} flex-none px-1.5 py-0 text-[10px]" title={doubt?.long}>à confirmer</span>
+															{#if showPurchase}<span class="meta-xs min-w-0 truncate" title={doubt?.long ?? r.tx.remittance_information.join(' ')}>{txSummary(r.tx)}</span>{/if}
+															{#if doubt}<span class="meta-xs flex-none" title={doubt.long}>{doubt.short}</span>{/if}
 															<button type="button" class="btn btn-secondary btn-sm flex-none" onclick={() => chooseMatch(r.ligne.id, txKey(r.tx!))}>Confirmer</button>
 														{:else}
-															<span class="chip {STATUSES[r.etat]!.cls} flex-none px-1.5 py-0 text-[10px]">{STATUSES[r.etat]!.label}</span>
+															<span class="chip {r.etat === 'introuvable' && note.numero === leadNote ? 'chip-amber' : STATUSES[r.etat]!.cls} flex-none px-1.5 py-0 text-[10px]">{STATUSES[r.etat]!.label}</span>
 															{#if showPurchase && r.etat === 'indemnite'}<span class="meta-xs">reste un revenu</span>{/if}
 														{/if}
 														{#if manual && !open}<span class="meta-xs flex-none">· choix manuel</span>{/if}
@@ -684,121 +711,55 @@
 							{/snippet}
 						</Block>
 					{/if}
-				{:else if id === 'titres'}
-					{#if data.paies.some((p) => p.titresRestaurant)}
-						<Block page="portage" {id} defaults={BLOCKS} title="Titres-restaurant" size="M" sizes={['S', 'M', 'L', 'XL']} elements={MEAL_VOUCHERS_ELEMENTS}>
-							{#snippet children(show)}
-								<h2 class="label-xs">Titres-restaurant (Swile)</h2>
-								<ul class="mt-2 divide-y divide-[var(--border-subtle)] text-[13px]">
-									{#each [...data.paies].reverse().filter((p) => p.titresRestaurant) as p (p.mois)}
-										{@const t = p.titresRestaurant!}
-										{@const topUp = swileTopUps(p.mois)}
-										<li class="py-1.5">
-											<div class="flex items-center gap-3">
-												<span class="min-w-0 flex-1">{formatMonth(p.mois)}{#if show('tickets')}{' '}<span class="meta-xs">· {t.nombre} tickets de {formatEUR((t.partSalariale + t.partPatronale) / t.nombre)}</span>{/if}</span>
-												<span class="tabular font-medium">{formatEUR(t.partSalariale + t.partPatronale)}</span>
-											</div>
-											{#if show('detail')}
-												<p class="meta-xs">dont {formatEUR(t.partPatronale)} payés par l'employeur{topUp > 0 ? ` · compléments CB Swile ${formatEUR(topUp)}` : ''}</p>
-											{/if}
-										</li>
-									{/each}
-								</ul>
-								{#if (data.swile ?? []).length}
-									<p class="label-xs mt-3">Repas saisis un par un</p>
-									<ul class="mt-1 divide-y divide-[var(--border-subtle)] text-[13px]">
-										{#each [...(data.swile ?? [])].reverse().slice(0, 8) as m (m.id)}
-											<li class="flex items-center gap-3 py-1">
-												<span class="meta-xs tabular w-20 shrink-0">{formatDate(m.date)}</span>
-												<span class="min-w-0 flex-1 truncate">{m.libelle}</span>
-												<span class="tabular">{formatEUR(m.montant)}</span>
-												<button type="button" class="cursor-pointer text-secondary hover:text-[var(--amber)]" aria-label="Supprimer le repas {m.libelle}" onclick={() => deleteVoucherSpend(m.id, 'swile')}>×</button>
-											</li>
+				{:else if id === 'documents'}
+					{#if docRows.length || isInfoPortageConnected()}
+						<Block page="portage" {id} defaults={BLOCKS} class="block-tint" style={tintOf('mois')} title="Documents InfoPortage" size="L">
+							{#snippet children()}
+								<div class="flex flex-wrap items-baseline justify-between gap-2">
+									<h2 class="label-xs label-marked"><HeadingMark kind="notes" />Documents InfoPortage</h2>
+									<span class="meta-xs">un clic : le PDF et ce que l’app en a lu, côte à côte</span>
+									<button type="button" class="btn btn-ghost btn-sm" title="Les 3 dernières fiches de paie et ton attestation de droits ameli dans un seul fichier, pour un propriétaire" onclick={() => void rentalFile()}>Dossier location</button>
+									{#if isInfoPortageConnected()}<button type="button" class="btn btn-ghost btn-sm" disabled={infoPortageState.syncing} title="Télécharge tous les mois que le portail InfoPortage garde, puis les importe" onclick={() => void fetchAllDocuments()}>{infoPortageState.syncing ? 'Récupération… (≈ 1 min)' : 'Tout récupérer'}</button>{/if}
+								</div>
+								<table class="mt-2 w-full text-[12px]">
+									<thead>
+										<tr class="meta-xs text-left">
+											<th class="py-1 font-normal">Paie de</th>
+											{#each DOC_COLUMNS as k (k)}<th class="py-1 font-normal">{DOC_LABELS[k][0]!.toUpperCase()}{DOC_LABELS[k].slice(1)}</th>{/each}
+										</tr>
+									</thead>
+									<tbody class="divide-y divide-[var(--border-subtle)]">
+										{#each allDocs ? docRows : docRows.slice(0, 6) as r (r.month)}
+											<tr>
+												<td class="whitespace-nowrap py-1 pr-2">{formatMonth(r.month)}</td>
+												{#each DOC_COLUMNS as k (k)}
+													{@const cell = r.cells[k]}
+													<td class="py-1 pr-2">
+														{#if cell}
+															<button type="button" class="doc-cell" title="Vérifier : ouvrir le PDF avec les valeurs lues" onclick={() => checkDocument(r.month, cell)}>
+																{#if cell.headline}<span class="tabular">{factText(cell.headline)}</span>{:else}<span class="chip chip-amber px-1.5 py-0 text-[10px]">non lu</span>{/if}
+																<span class="doc-pdf">PDF</span>
+															</button>
+														{:else}
+															<span class="meta-xs">—</span>
+														{/if}
+													</td>
+												{/each}
+											</tr>
 										{/each}
-									</ul>
-									<p class="meta-xs mt-1">Ils réduisent d'autant le forfait « repas Swile » du mois.</p>
+									</tbody>
+								</table>
+								{#if docRows.length > 6}<button type="button" class="ndf-tool mt-1" onclick={() => (allDocs = !allDocs)}>{allDocs ? 'moins' : `voir tout (${docRows.length} mois)`}</button>{/if}
+								{#if readFlagsState.list.length}
+									<div class="mt-2 flex flex-wrap items-center gap-2 text-[12px]">
+										<span class="chip chip-amber px-1.5 py-0 text-[10px]" title={flagReport(readFlagsState.list)}>{readFlagsState.list.length} valeur{readFlagsState.list.length > 1 ? 's' : ''} signalée{readFlagsState.list.length > 1 ? 's' : ''} fausse{readFlagsState.list.length > 1 ? 's' : ''}</span>
+										<button type="button" class="ndf-tool" onclick={() => void navigator.clipboard.writeText(flagReport(readFlagsState.list)).then(() => showToast('Rapport copié : colle-le à Claude pour corriger la lecture'))}>copier le rapport</button>
+										<button type="button" class="ndf-tool" onclick={clearFlags}>effacer</button>
+									</div>
 								{/if}
-								<label class="meta-xs mt-2 flex items-center gap-1.5">
-									Plafond par jour
-									<input type="text" inputmode="decimal" class="input-surface tabular w-14 !px-1.5 !py-0.5 text-right text-xs" value={String(swileCap()).replace('.', ',')} aria-label="Plafond Swile par jour (€)" onchange={(e) => { const v = Number((e.target as HTMLInputElement).value.replace(',', '.')); setSwileCap(Number.isFinite(v) && v > 0 ? v : null); }} />
-									€ · au-delà, la saisie rapide met le reste sur ta carte
-								</label>
 							{/snippet}
 						</Block>
 					{/if}
-				{:else if id === 'cheques'}
-					<Block page="portage" {id} defaults={BLOCKS} title="Chèques culture" size="M" sizes={['S', 'M', 'L', 'XL']} elements={CULTURE_VOUCHERS_ELEMENTS}>
-						{#snippet children(show)}
-							<div class="@container">
-							<div class="flex flex-wrap items-baseline justify-between gap-x-2">
-								<h2 class="label-xs">Chèques culture</h2>
-								{#if show('formulaire')}
-									<button type="button" class="text-[12px] text-secondary hover:underline" onclick={() => (creditOpen = !creditOpen)}>+ chèques reçus</button>
-								{/if}
-							</div>
-							<p class="amount-md tabular mt-2">{formatEUR(cultureVoucherBalance())}</p>
-							<p class="meta-xs mt-1">
-								solde disponible{#if show('activite')}{#each voucherMonths as m (m.mois)}{' '}<span>· ligne « chèques » du compte d'activité en {formatMonth(m.mois).toLowerCase()} : {formatEUR(-(m.cheques ?? 0))}</span>{/each}{/if}
-							</p>
-							{#if show('formulaire')}
-								<form
-									class="mt-3 flex flex-wrap items-end gap-2"
-									onsubmit={(e) => {
-										e.preventDefault();
-										if (creditOpen) addCredit();
-										else addSpend();
-									}}
-								>
-									<DateField bind:value={cDate} label="Date de la dépense" clearable={false} class="w-full min-w-0 @min-[17rem]:w-36" />
-									<input type="text" inputmode="decimal" class="input-surface tabular w-full min-w-0 @min-[17rem]:w-24" placeholder="€" bind:value={cAmount} aria-label="Montant (€)" />
-									<input type="text" class="input-surface w-full min-w-0 flex-1 @min-[17rem]:w-auto @min-[17rem]:min-w-32" placeholder={creditOpen ? 'ex. septembre 2026' : 'ex. Livres, concert'} maxlength="80" bind:value={cLabel} aria-label="Libellé" />
-									{#if !creditOpen}
-										<select class="input-surface w-full min-w-0 cursor-pointer @min-[17rem]:w-auto" bind:value={cCat} aria-label="Catégorie">
-											{#each CATEGORIES.filter((c) => c.id !== 'revenus' && c.id !== 'epargne') as c (c.id)}
-												<option value={c.id}>{c.label}</option>
-											{/each}
-										</select>
-									{/if}
-									<button type="submit" class="btn btn-primary btn-sm">{creditOpen ? 'Ajouter les chèques' : 'J’ai payé avec'}</button>
-								</form>
-							{/if}
-							{#if show('mouvements') && voucherMoves.length}
-								<ul class="mt-3 divide-y divide-[var(--border-subtle)] text-[12px]">
-									{#each voucherMoves as m (m.id)}
-										<li class="flex items-center gap-2 py-1">
-											<span class="tabular shrink-0 whitespace-nowrap text-secondary @min-[17rem]:w-24">{formatDate(m.date)}</span>
-											<span class="min-w-0 flex-1 truncate">{m.libelle}{m.categoryId ? ` · ${getCategory(m.categoryId).label}` : ''}</span>
-											<span class="tabular" style={m.signe > 0 ? 'color: var(--accent);' : ''}>{m.signe > 0 ? '+' : '−'}{formatEUR(m.montant)}</span>
-											<button type="button" class="cursor-pointer text-secondary hover:text-[var(--amber)]" aria-label="Supprimer" onclick={() => (m.signe < 0 ? deleteVoucherSpend(m.id, 'culture') : removeVoucher(m.id))}>×</button>
-										</li>
-									{/each}
-								</ul>
-							{/if}
-							</div>
-						{/snippet}
-					</Block>
-				{:else if id === 'regles'}
-					<Block page="portage" {id} defaults={BLOCKS} title="Comment c'est compté" size="XL" sizes={['M', 'L', 'XL']} elements={RULES_ELEMENTS}>
-						{#snippet children(show)}
-							<h2 class="label-xs">Comment c'est compté dans ton budget</h2>
-							<ul class="meta-xs mt-2 list-disc space-y-1 pl-4">
-								{#if show('frais')}
-									<li>Achats CB d'une note de frais : neutralisés dans leur catégorie ; la part du salaire suivant qui les rembourse n'est pas comptée comme revenu.</li>
-									<li>Indemnités de télétravail (et leurs régularisations, ex. « Documentation · Régul TT ») : comptées en revenu, sans achat.</li>
-								{/if}
-								{#if show('avantages')}
-									<li>Titres-restaurant : crédit Swile en revenu et repas en Alimentation, chaque mois, d'après la fiche de paie.</li>
-									<li>Chèques culture : crédit en revenu, puis chaque dépense notée ici dans sa catégorie.</li>
-								{/if}
-								{#if show('impot')}
-									<li>Impôt : si le taux prélevé est trop bas, l'écart avec le taux visé est compté en dépense « Impôts » le jour du salaire (provision). Quand la régularisation sera prélevée, exclus-la du budget.</li>
-								{/if}
-								{#if show('soldes')}
-									<li>Rien de tout ça ne touche tes soldes bancaires : ce sont des écritures du budget, marquées « Portage » dans Transactions.</li>
-								{/if}
-							</ul>
-						{/snippet}
-					</Block>
 				{/if}
 			{/each}
 		</TileCanvas>
@@ -806,6 +767,7 @@
 </section>
 
 <style>
+
 	/* Month column kept in view while the table scrolls sideways */
 	.colle {
 		position: sticky;
@@ -821,7 +783,7 @@
 		padding-bottom: 0.25rem;
 		font-size: 13px;
 	}
-	/* Expense line: stacked in a narrow tile, one row from 44rem of tile width */
+	/* Expense line: stacked in a narrow tile, one row from 34rem of tile width */
 	.ligne-ndf {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) auto;
@@ -834,27 +796,74 @@
 		row-gap: 0.2rem;
 		padding: 0.3rem 0;
 	}
-	@container (min-width: 44rem) {
+	.ndf-achat {
+		grid-area: achat;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.5rem;
+		min-width: 0;
+	}
+	@container (min-width: 34rem) {
 		.ligne-ndf {
-			grid-template-columns: 5.5rem minmax(8rem, 1fr) 8.5rem minmax(14rem, 1.5fr);
+			grid-template-columns: 3.75rem minmax(6rem, 1fr) 7.5rem minmax(12rem, 1.6fr);
 			grid-template-areas: 'date nature montant achat';
+		}
+		.ndf-achat {
+			flex-wrap: nowrap;
 		}
 	}
 	.ndf-date {
 		grid-area: date;
+	}
+	.pro-box {
+		border-color: var(--border);
+	}
+	/* A transfer received is good news: a quiet chip in the gain colour (#469) */
+	.chip-received {
+		background-color: color-mix(in srgb, var(--gain) 11%, transparent);
+		color: color-mix(in srgb, var(--gain) 86%, var(--text));
+	}
+	/* Something waiting that is not the page's alert: ink in an outline, no colour */
+	.chip-todo {
+		box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 32%, transparent);
+		color: var(--text);
+	}
+	.doc-cell {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.4rem;
+		border-radius: 4px;
+		padding: 0.1rem 0.3rem;
+	}
+	.doc-cell:hover {
+		background-color: var(--surface-hover, rgba(127, 127, 127, 0.08));
+	}
+	.doc-pdf {
+		border: 1px solid var(--hairline);
+		border-radius: 4px;
+		padding: 0 0.3rem;
+		font-size: 10px;
+		line-height: 1.5;
+		color: var(--text-secondary);
+	}
+	.ndf-receipt {
+		border: 1px solid var(--hairline);
+		border-radius: 4px;
+		padding: 0 0.3rem;
+		font-size: 10px;
+		line-height: 1.5;
+		color: var(--text-secondary);
+	}
+	.ndf-receipt:hover {
+		color: var(--accent);
+		border-color: var(--accent);
 	}
 	.ndf-nature {
 		grid-area: nature;
 	}
 	.ndf-montant {
 		grid-area: montant;
-	}
-	.ndf-achat {
-		grid-area: achat;
-		display: flex;
-		align-items: center;
-		gap: 0.5rem;
-		min-width: 0;
 	}
 	.ndf-ok {
 		flex: none;
@@ -864,7 +873,7 @@
 		width: 1rem;
 		height: 1rem;
 		border-radius: 9999px;
-		color: var(--accent);
+		color: var(--gain);
 		font-weight: 600;
 		font-size: 10px;
 		line-height: 1;
@@ -876,13 +885,13 @@
 		padding-bottom: 1px;
 		font-size: 11px;
 	}
-	/* « modifier » waits for the pointer (or the keyboard) on the row */
+	/* « modifier » stays faint until the pointer (or the keyboard) is on the row */
 	.ndf-tool {
 		flex: none;
 		color: var(--text-2);
 		font-size: 11px;
 		cursor: pointer;
-		opacity: 0;
+		opacity: 0.45;
 		transition: opacity var(--motion-fast) ease;
 	}
 	.ndf-tool:hover {
@@ -900,6 +909,17 @@
 		}
 	}
 	/* Month rail of the expense reports */
+	.claim-gauge {
+		height: 4px;
+		border-radius: 2px;
+		background-color: var(--border-subtle);
+		overflow: hidden;
+	}
+	.claim-gauge i {
+		display: block;
+		height: 100%;
+		background-color: var(--accent);
+	}
 	.ndf-rail {
 		display: flex;
 		align-items: center;
@@ -941,8 +961,13 @@
 		height: 6px;
 		margin-left: 4px;
 		border-radius: 9999px;
-		background: var(--amber);
+		background: currentColor;
+		opacity: 0.55;
 		vertical-align: 1px;
+	}
+	.ndf-rail-dot.is-lead {
+		background: var(--amber);
+		opacity: 1;
 	}
 	.ndf-rail-arrow {
 		flex: none;
@@ -962,17 +987,74 @@
 		opacity: 0.3;
 		cursor: default;
 	}
+	.portage-rules summary {
+		font-size: 13px;
+	}
 	.drop-active {
 		outline: 2px dashed var(--accent);
 		outline-offset: 6px;
 		border-radius: 12px;
 	}
+	.portal-spin {
+		animation: portal-spin 0.9s linear infinite;
+	}
+	@keyframes portal-spin {
+		to {
+			transform: rotate(360deg);
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.portal-spin {
+			animation: none;
+		}
+	}
 </style>
 
-<!-- Action of the « ⚙ Portage » panel -->
+<!-- « ⚙ Portage » panel: the import, the tax provision, the Swile cap and how it is counted -->
 {#snippet portageActions()}
 	<button type="button" class="btn btn-accent btn-sm" disabled={importing} onclick={() => fileInput?.click()}>
 		{importing ? 'Lecture des PDF…' : 'Importer des PDF du mois'}
 	</button>
 	<p class="meta-xs mt-1.5">Compte d'activité, fiche de paie, note de frais : tu peux aussi les glisser directement sur la page.</p>
+
+	<div class="mt-4 space-y-3 text-[13px]">
+		<div class="flex items-start justify-between gap-3">
+			<div class="min-w-0">
+				<p id="portage-provision">Mettre de côté l'impôt pas prélevé</p>
+				<p class="meta-xs mt-0.5">L'écart entre le taux prélevé et le taux visé compte en dépense « Impôts » le jour du salaire. Quand la régularisation sera prélevée, exclus-la du budget.</p>
+			</div>
+			<Switch checked={data.impot?.provision !== false} labelledby="portage-provision" onchange={(on) => setTaxSetting({ provision: on })} />
+		</div>
+		{#if data.impot?.provision !== false}
+			<label class="flex items-center justify-between gap-3">
+				<span class="min-w-0">
+					<span class="block">Taux visé</span>
+					<span class="meta-xs mt-0.5 block">
+						{#if data.impot?.taux !== undefined}choisi à la main{:else if targetSource === 'annee'}moyenne de ton année {yearTax?.year} : sa part d’impôt ÷ tes salaires du portage{:else}taux neutre de ton dernier salaire{/if}
+					</span>
+				</span>
+				<span class="flex shrink-0 items-center gap-1.5">
+					<input type="text" inputmode="decimal" class="input-surface tabular w-16 text-right" value={rateText} onchange={(e) => onRateChange(e.currentTarget)} aria-label="Taux d'impôt visé (%)" />
+					%
+				</span>
+			</label>
+			{#if data.impot?.taux !== undefined}
+				<button type="button" class="btn btn-ghost btn-sm" onclick={() => setTaxSetting({ taux: null })}>{yearTax?.portageRate != null ? 'Revenir au taux de l’année' : 'Revenir au taux neutre'}</button>
+			{/if}
+			{#if provisions.length}
+				<p class="meta-xs tabular">{provisions.map((p) => `${formatMonth(p.mois)} ${formatEUR(p.montant)}`).join(' · ')}</p>
+			{/if}
+		{/if}
+		<details class="portage-rules">
+			<summary class="cursor-pointer">Comment c'est compté</summary>
+			<ul class="meta-xs mt-2 list-disc space-y-1 pl-4">
+				<li>Achats CB d'une note de frais : neutralisés dans leur catégorie ; la part du salaire suivant qui les rembourse n'est pas comptée comme revenu.</li>
+				<li>Indemnités de télétravail (et leurs régularisations, ex. « Documentation · Régul TT ») : comptées en revenu, sans achat.</li>
+				<li>Titres-restaurant : crédit Swile en revenu et repas en Alimentation, chaque mois, d'après la fiche de paie.</li>
+				<li>Chèques culture : crédit en revenu, puis chaque dépense notée ici dans sa catégorie.</li>
+				<li>Impôt : si le taux prélevé est trop bas, l'écart avec le taux visé est compté en dépense « Impôts » le jour du salaire (provision).</li>
+				<li>Rien de tout ça ne touche tes soldes bancaires : ce sont des écritures du budget, marquées « Portage » dans Transactions.</li>
+			</ul>
+		</details>
+	</div>
 {/snippet}

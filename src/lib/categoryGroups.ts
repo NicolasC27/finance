@@ -1,4 +1,5 @@
 import type { CategoryId, Transaction } from './types';
+import { periodBounds } from './period';
 import { isPending, isPlannedInstalment, signedAmount } from './data';
 import { flowKind, type FlowKind } from './flow';
 
@@ -138,23 +139,30 @@ export function spendingShare(group: CategoryGroup, spending: number): number {
 	return Math.min(1, -group.net / spending);
 }
 
-/** First and last day (inclusive ISO bounds) of the month `key` (YYYY-MM). */
+/** First and last day (inclusive ISO bounds) of the month `key` (YYYY-MM), or of a pay period key. */
 export function monthBounds(key: string): [string, string] {
-	const [y, m] = key.split('-').map(Number);
-	const last = new Date(Date.UTC(y!, m!, 0)).getUTCDate();
-	return [`${key}-01`, `${key}-${String(last).padStart(2, '0')}`];
+	return periodBounds(key) ?? [`${key}-01`, `${key}-01`];
 }
 
-/** Month (YYYY-MM) a period covers exactly, from its first day to its last; '' for any other period. */
-export function rangeMonth(from: string, to: string): string {
+/**
+ * Month (YYYY-MM) a period covers exactly, from its first day to its last; '' for any other period.
+ * With `keyOf` (pay periods), the pay period whose bounds are exactly the range.
+ */
+export function rangeMonth(from: string, to: string, keyOf?: (iso: string) => string): string {
+	if (keyOf) {
+		if (!from) return '';
+		const key = keyOf(from);
+		const b = periodBounds(key);
+		return b && b[0] === from && b[1] === to ? key : '';
+	}
 	if (!/^\d{4}-(0[1-9]|1[0-2])-01$/.test(from)) return '';
 	const key = from.slice(0, 7);
 	return monthBounds(key)[1] === to ? key : '';
 }
 
-/** Months (YYYY-MM) holding a dated operation, oldest first: a pending row has no month of its own. */
-export function monthsWithRows(txs: readonly Transaction[]): string[] {
-	return [...new Set(txs.filter((tx) => !isPending(tx)).map((tx) => tx.booking_date.slice(0, 7)))].sort();
+/** Months (YYYY-MM, or pay periods with `keyOf`) holding a dated operation, oldest first: a pending row has no month of its own. */
+export function monthsWithRows(txs: readonly Transaction[], keyOf: (iso: string) => string = (iso) => iso.slice(0, 7)): string[] {
+	return [...new Set(txs.filter((tx) => !isPending(tx)).map((tx) => keyOf(tx.booking_date)))].sort();
 }
 
 /**

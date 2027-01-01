@@ -1,0 +1,24 @@
+# Home server: `npm run -s serveur -- code <user@host>` writes .env (BUDGET_IP, BUDGET_HOTES) and runs it.
+# Published on the LAN address only (http://<ip>:5173, fallback); the reverse proxy on the shared
+# `maison` network serves https://<local name>.
+name: budget
+services:
+  budget:
+    build: .
+    image: budget:latest
+    container_name: budget
+    restart: unless-stopped
+    environment:
+      BUDGET_HOTES: ${BUDGET_HOTES}
+    ports:
+      - "${BUDGET_IP}:5173:5173"
+    volumes:
+      - ../donnees:/budget/donnees:Z
+      - ../secrets:/budget/secrets:Z
+      - ../outils:/budget/outils:ro,z
+      - ../fichiers/42d - VF BIAV InfoPortage.pdf:/budget/42d - VF BIAV InfoPortage.pdf:ro,z
+      - ../fichiers/ZmjGatVI.png:/budget/ZmjGatVI.png:ro,z
+    networks: [default, maison]
+networks:
+  maison:
+    external: true

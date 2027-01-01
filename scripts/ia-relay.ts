@@ -36,6 +36,11 @@
  *   drops such a habit again with namesAPerson), in an empty folder, with no tool; it answers
  *   proposals that the relay and the app check (known ids and categories only) and that the user
  *   validates one by one. Nothing is logged nor kept on disk.
+ * - POST /operations (« Demander à l'IA » on the Transactions page): Claude receives ONLY the
+ *   user's order and up to 300 operations the user pointed at (opaque id, label scrubbed as for
+ *   /tri, signed amount, date, current category, merchant, note, tags, hidden flag), the category
+ *   list and the tags in use, in an empty folder, with no tool; it answers actions on those ids
+ *   that the app checks and previews before the user applies them. Nothing is logged nor kept.
  */
 import http from 'node:http';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -45,7 +50,11 @@ import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readLayoutAnswer } from '../src/lib/aiLayout.ts';
 import { readQuickAnswer } from '../src/lib/quickEntry.ts';
+import { parseSearchAiRequest, readSearchAnswer, searchAiPrompt } from '../src/lib/searchAi.ts';
 import { parseTriageAnswer, parseTriageRequest, type TriageRequest } from '../src/lib/aiTriage.ts';
+import { parseTxAiRequest, readTxAiAnswer, txAiPrompt } from '../src/lib/txAi.ts';
+import { parseSavingsAiRequest, readSavingsAiAnswer, savingsAiPrompt } from '../src/lib/savingsAi.ts';
+import { parseReviewAiRequest, readReviewAiAnswer, reviewAiPrompt } from '../src/lib/budgetReviewAi.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '.ia');
 const WORKSPACE = join(ROOT, 'workspace');
@@ -92,6 +101,10 @@ mkdirSync(QUICK_DIR, { recursive: true, mode: 0o700 });
 const QUICK_MODEL = process.env.IA_MODELE_SAISIE ?? 'claude-haiku-4-5-20251001';
 const QUICK_TIMEOUT_MS = 15_000;
 const QUICK_SYSTEM_PROMPT = "Tu lis une dépense ou une rentrée d'argent écrite en français et tu réponds uniquement par un objet JSON compact, sans texte autour.";
+const SEARCH_DIR = join(ROOT, 'recherche');
+mkdirSync(SEARCH_DIR, { recursive: true, mode: 0o700 });
+const SEARCH_TIMEOUT_MS = 12_000;
+const SEARCH_SYSTEM_PROMPT = "Tu réécris une question de recherche en français dans la grammaire d'une app de budget et tu réponds uniquement par un objet JSON compact, sans texte autour.";
 const TRIAGE_DIR = join(ROOT, 'tri');
 mkdirSync(TRIAGE_DIR, { recursive: true, mode: 0o700 });
 /**
@@ -106,6 +119,30 @@ const TRIAGE_RETRY_MIN_MS = 30_000;
 const MAX_TRIAGE_ANSWER = 150_000;
 const TRIAGE_SYSTEM_PROMPT = "Tu classes les opérations bancaires d'un budget personnel. Tu réponds uniquement par un objet JSON valide et compact, sans texte autour.";
 const TRIAGE_RETRY_HINT = "Ta réponse précédente était illisible : renvoie UNIQUEMENT l'objet JSON demandé, compact, sans bloc de code ni texte autour.";
+const TX_AI_DIR = join(ROOT, 'operations');
+mkdirSync(TX_AI_DIR, { recursive: true, mode: 0o700 });
+/** Model of « Demander à l'IA » on the Transactions page: an order to read against up to 300 operations. IA_MODELE_OPERATIONS overrides it. */
+const TX_AI_MODEL = process.env.IA_MODELE_OPERATIONS ?? 'sonnet';
+/** Budget of one /operations request (the app gives up after 100 s). */
+const TX_AI_TIMEOUT_MS = 90_000;
+const MAX_TX_AI_ANSWER = 100_000;
+const TX_AI_SYSTEM_PROMPT = "Tu modifies les opérations bancaires d'un budget personnel à la demande de l'utilisateur. Tu réponds uniquement par un objet JSON valide et compact, sans texte autour.";
+const SAVINGS_AI_DIR = join(ROOT, 'epargne');
+mkdirSync(SAVINGS_AI_DIR, { recursive: true, mode: 0o700 });
+/** Model of « Demander à l'IA » in the savings plan simulator: a choice among settings the app has priced. IA_MODELE_EPARGNE overrides it. */
+const SAVINGS_AI_MODEL = process.env.IA_MODELE_EPARGNE ?? 'sonnet';
+/** Budget of one /epargne request (the app gives up after 100 s). */
+const SAVINGS_AI_TIMEOUT_MS = 90_000;
+const MAX_SAVINGS_AI_ANSWER = 20_000;
+const SAVINGS_AI_SYSTEM_PROMPT = "Tu conseilles l'utilisateur d'une app de budget personnel sur son épargne salariale, à partir des seuls chiffres qu'on te donne. Tu réponds uniquement par un objet JSON valide et compact, sans texte autour.";
+const REVIEW_AI_DIR = join(ROOT, 'bilan');
+mkdirSync(REVIEW_AI_DIR, { recursive: true, mode: 0o700 });
+/** Model of the « Bilan » reading: a commentary on figures the app has computed. IA_MODELE_BILAN overrides it. */
+const REVIEW_AI_MODEL = process.env.IA_MODELE_BILAN ?? 'sonnet';
+/** Budget of one /bilan request (the app gives up after 100 s). */
+const REVIEW_AI_TIMEOUT_MS = 90_000;
+const MAX_REVIEW_AI_ANSWER = 20_000;
+const REVIEW_AI_SYSTEM_PROMPT = "Tu lis le bilan financier d'un particulier, calculé par son app de budget, à partir des seuls chiffres qu'on te donne. Tu n'es pas conseiller financier et tu ne nommes aucun produit. Tu réponds uniquement par un objet JSON valide et compact, sans texte autour.";
 /** Words of a Claude Code answer or error that mean the subscription quota is used up. */
 const QUOTA_RE = /usage limit|rate limit|hit your limit|limit reached|quota/i;
 /** Unreadable answers of « Organiser par l'IA » (block titles and sizes only, no money data), for diagnosis. */
@@ -691,6 +728,45 @@ async function handleQuick(req: http.IncomingMessage, res: http.ServerResponse, 
 	});
 }
 
+/**
+ * Palette search (POST /recherche): Claude (Haiku, no tool, empty folder) rewrites a sentence the
+ * app could not read into its search grammar; the relay checks the answer with the app's own
+ * reader (readSearchAnswer) and returns { requete, mots }.
+ */
+async function handleSearch(req: http.IncomingMessage, res: http.ServerResponse, mine: Slot): Promise<void> {
+	const q = parseSearchAiRequest(await readBody(req));
+	if (typeof q === 'string') return json(res, 400, { error: q });
+	const args = ['-p', searchAiPrompt(q), '--restricted', '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence', '--tools', '', '--output-format', 'json', '--model', QUICK_MODEL, '--effort', 'low', '--system-prompt', SEARCH_SYSTEM_PROMPT];
+	const child = spawn('claude', args, { cwd: SEARCH_DIR, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, MAX_THINKING_TOKENS: '0' } });
+	mine.child = child;
+	res.on('close', () => {
+		if (!res.writableEnded && slot === mine) child.kill('SIGTERM');
+	});
+	let stdout = '';
+	child.stdout.setEncoding('utf8');
+	child.stdout.on('data', (c: string) => (stdout = (stdout + c).slice(-50_000)));
+	const timer = setTimeout(() => child.kill('SIGTERM'), SEARCH_TIMEOUT_MS);
+	child.on('close', (code) => {
+		clearTimeout(timer);
+		freeSlot(mine);
+		if (res.writableEnded || res.destroyed) return;
+		let result = '';
+		try {
+			result = String((JSON.parse(stdout) as { result?: unknown }).result ?? '');
+		} catch {
+			result = '';
+		}
+		const answer = readSearchAnswer(result, q.categories.map((c) => c.id));
+		if (answer) return json(res, 200, answer);
+		json(res, 502, { error: code === 143 ? "L'IA a mis trop longtemps." : "Réponse de l'IA illisible." });
+	});
+	child.on('error', (err) => {
+		clearTimeout(timer);
+		freeSlot(mine);
+		if (!res.writableEnded) json(res, 502, { error: `Impossible de lancer « claude » : ${err.message}` });
+	});
+}
+
 /* ---------- « Proposer avec l'IA » on the « À trier » queue ---------- */
 
 function triagePrompt(r: TriageRequest): string {
@@ -829,6 +905,133 @@ async function handleTriage(req: http.IncomingMessage, res: http.ServerResponse,
 		});
 	};
 	run(1);
+}
+
+/**
+ * « Demander à l'IA » (POST /operations): Claude, without any tool, in an empty folder, reads the
+ * user's order against the operations they pointed at and answers actions on their ids; the relay
+ * only checks that the answer is readable (the app maps the ids and validates every action) and
+ * returns { actions, resume }; 429 when the subscription quota is used up. Nothing is logged.
+ */
+async function handleTxAi(req: http.IncomingMessage, res: http.ServerResponse, mine: Slot): Promise<void> {
+	const q = parseTxAiRequest(await readBody(req));
+	if (typeof q === 'string') return json(res, 400, { error: q });
+	const args = ['-p', txAiPrompt(q), '--restricted', '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence', '--tools', '', '--output-format', 'json', '--model', TX_AI_MODEL, '--effort', 'low', '--system-prompt', TX_AI_SYSTEM_PROMPT];
+	const child = spawn('claude', args, { cwd: TX_AI_DIR, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, MAX_THINKING_TOKENS: '0' } });
+	mine.child = child;
+	res.on('close', () => {
+		if (!res.writableEnded && slot === mine) child.kill('SIGTERM');
+	});
+	let stdout = '';
+	let stderr = '';
+	let timedOut = false;
+	child.stdout.setEncoding('utf8');
+	child.stdout.on('data', (c: string) => (stdout = (stdout + c).slice(-(MAX_TX_AI_ANSWER * 2))));
+	child.stderr.setEncoding('utf8');
+	child.stderr.on('data', (c: string) => (stderr = (stderr + c).slice(-2000)));
+	const timer = setTimeout(() => {
+		timedOut = true;
+		child.kill('SIGTERM');
+	}, TX_AI_TIMEOUT_MS);
+	child.on('close', () => {
+		clearTimeout(timer);
+		freeSlot(mine);
+		if (res.writableEnded || res.destroyed) return;
+		const out = claudeResult(stdout, stderr);
+		const answer = !timedOut && out.text.length <= MAX_TX_AI_ANSWER ? readTxAiAnswer(out.text) : null;
+		if (answer) return json(res, 200, answer);
+		if (out.quota) return json(res, 429, { error: out.text.replace(/\s+/g, ' ').trim().slice(0, 200) || 'quota de l’abonnement Claude atteint', quota: true });
+		json(res, 502, { error: timedOut ? `l'IA a mis plus de ${TX_AI_TIMEOUT_MS / 1000} s` : 'réponse de l’IA illisible' });
+	});
+	child.on('error', (err) => {
+		clearTimeout(timer);
+		freeSlot(mine);
+		if (!res.writableEnded) json(res, 502, { error: `impossible de lancer « claude » : ${err.message}` });
+	});
+}
+
+/**
+ * « Demander à l'IA » in the savings plan simulator (POST /epargne): Claude, without any tool, in
+ * an empty folder, picks one of the settings the app has priced and says why; the relay checks the
+ * answer with the app's own reader (readSavingsAiAnswer: amounts within the ceilings, short texts).
+ */
+async function handleSavingsAi(req: http.IncomingMessage, res: http.ServerResponse, mine: Slot): Promise<void> {
+	const q = parseSavingsAiRequest(await readBody(req));
+	if (typeof q === 'string') return json(res, 400, { error: q });
+	const args = ['-p', savingsAiPrompt(q), '--restricted', '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence', '--tools', '', '--output-format', 'json', '--model', SAVINGS_AI_MODEL, '--effort', 'low', '--system-prompt', SAVINGS_AI_SYSTEM_PROMPT];
+	const child = spawn('claude', args, { cwd: SAVINGS_AI_DIR, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, MAX_THINKING_TOKENS: '0' } });
+	mine.child = child;
+	res.on('close', () => {
+		if (!res.writableEnded && slot === mine) child.kill('SIGTERM');
+	});
+	let stdout = '';
+	let stderr = '';
+	let timedOut = false;
+	child.stdout.setEncoding('utf8');
+	child.stdout.on('data', (c: string) => (stdout = (stdout + c).slice(-(MAX_SAVINGS_AI_ANSWER * 2))));
+	child.stderr.setEncoding('utf8');
+	child.stderr.on('data', (c: string) => (stderr = (stderr + c).slice(-2000)));
+	const timer = setTimeout(() => {
+		timedOut = true;
+		child.kill('SIGTERM');
+	}, SAVINGS_AI_TIMEOUT_MS);
+	child.on('close', () => {
+		clearTimeout(timer);
+		freeSlot(mine);
+		if (res.writableEnded || res.destroyed) return;
+		const out = claudeResult(stdout, stderr);
+		const answer = !timedOut && out.text.length <= MAX_SAVINGS_AI_ANSWER ? readSavingsAiAnswer(out.text, q.plafonds, q.scenarios) : null;
+		if (answer) return json(res, 200, answer);
+		if (out.quota) return json(res, 429, { error: out.text.replace(/\s+/g, ' ').trim().slice(0, 200) || 'quota de l’abonnement Claude atteint', quota: true });
+		json(res, 502, { error: timedOut ? `l'IA a mis plus de ${SAVINGS_AI_TIMEOUT_MS / 1000} s` : 'réponse de l’IA illisible' });
+	});
+	child.on('error', (err) => {
+		clearTimeout(timer);
+		freeSlot(mine);
+		if (!res.writableEnded) json(res, 502, { error: `impossible de lancer « claude » : ${err.message}` });
+	});
+}
+
+/**
+ * The AI's reading of the « Bilan » (POST /bilan): Claude, without any tool, in an empty folder,
+ * comments the figures the app has computed; the relay checks the answer with the app's own reader
+ * (readReviewAiAnswer: short texts, no amount that was not sent).
+ */
+async function handleReviewAi(req: http.IncomingMessage, res: http.ServerResponse, mine: Slot): Promise<void> {
+	const q = parseReviewAiRequest(await readBody(req));
+	if (typeof q === 'string') return json(res, 400, { error: q });
+	const args = ['-p', reviewAiPrompt(q), '--restricted', '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence', '--tools', '', '--output-format', 'json', '--model', REVIEW_AI_MODEL, '--effort', 'low', '--system-prompt', REVIEW_AI_SYSTEM_PROMPT];
+	const child = spawn('claude', args, { cwd: REVIEW_AI_DIR, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, MAX_THINKING_TOKENS: '0' } });
+	mine.child = child;
+	res.on('close', () => {
+		if (!res.writableEnded && slot === mine) child.kill('SIGTERM');
+	});
+	let stdout = '';
+	let stderr = '';
+	let timedOut = false;
+	child.stdout.setEncoding('utf8');
+	child.stdout.on('data', (c: string) => (stdout = (stdout + c).slice(-(MAX_REVIEW_AI_ANSWER * 2))));
+	child.stderr.setEncoding('utf8');
+	child.stderr.on('data', (c: string) => (stderr = (stderr + c).slice(-2000)));
+	const timer = setTimeout(() => {
+		timedOut = true;
+		child.kill('SIGTERM');
+	}, REVIEW_AI_TIMEOUT_MS);
+	child.on('close', () => {
+		clearTimeout(timer);
+		freeSlot(mine);
+		if (res.writableEnded || res.destroyed) return;
+		const out = claudeResult(stdout, stderr);
+		const answer = !timedOut && out.text.length <= MAX_REVIEW_AI_ANSWER ? readReviewAiAnswer(out.text, q) : null;
+		if (answer) return json(res, 200, answer);
+		if (out.quota) return json(res, 429, { error: out.text.replace(/\s+/g, ' ').trim().slice(0, 200) || 'quota de l’abonnement Claude atteint', quota: true });
+		json(res, 502, { error: timedOut ? `l'IA a mis plus de ${REVIEW_AI_TIMEOUT_MS / 1000} s` : 'réponse de l’IA illisible' });
+	});
+	child.on('error', (err) => {
+		clearTimeout(timer);
+		freeSlot(mine);
+		if (!res.writableEnded) json(res, 502, { error: `impossible de lancer « claude » : ${err.message}` });
+	});
 }
 
 function parseAsk(raw: string): AskBody | string {
@@ -1066,8 +1269,36 @@ const server = http.createServer((req, res) => {
 		});
 		return;
 	}
+	if (req.method === 'POST' && url.pathname === '/recherche') {
+		withSlot(res, (mine) => handleSearch(req, res, mine)).catch((err: Error) => {
+			if (!res.headersSent) json(res, 400, { error: err.message });
+			else res.end();
+		});
+		return;
+	}
 	if (req.method === 'POST' && url.pathname === '/tri') {
 		withSlot(res, (mine) => handleTriage(req, res, mine)).catch((err: Error) => {
+			if (!res.headersSent) json(res, 400, { error: err.message });
+			else res.end();
+		});
+		return;
+	}
+	if (req.method === 'POST' && url.pathname === '/operations') {
+		withSlot(res, (mine) => handleTxAi(req, res, mine)).catch((err: Error) => {
+			if (!res.headersSent) json(res, 400, { error: err.message });
+			else res.end();
+		});
+		return;
+	}
+	if (req.method === 'POST' && url.pathname === '/epargne') {
+		withSlot(res, (mine) => handleSavingsAi(req, res, mine)).catch((err: Error) => {
+			if (!res.headersSent) json(res, 400, { error: err.message });
+			else res.end();
+		});
+		return;
+	}
+	if (req.method === 'POST' && url.pathname === '/bilan') {
+		withSlot(res, (mine) => handleReviewAi(req, res, mine)).catch((err: Error) => {
 			if (!res.headersSent) json(res, 400, { error: err.message });
 			else res.end();
 		});

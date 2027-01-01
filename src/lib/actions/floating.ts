@@ -1,3 +1,4 @@
+import { cssBox, cssViewport } from '../zoom';
 /**
  * Action `use:floating` for popovers: moves the node to <body> (so a tile's `overflow: auto` or a
  * transformed ancestor never clips or shifts it) and keeps it `position: fixed` under its anchor,
@@ -34,7 +35,8 @@ export function floating(node: HTMLElement, initial: FloatingOptions) {
 	const place = () => {
 		const anchor = options.anchor;
 		if (!anchor || !anchor.isConnected) return;
-		const pos = placeNear(anchor.getBoundingClientRect(), node.offsetWidth, node.offsetHeight, window.innerWidth, window.innerHeight, options.align, options.gap);
+		const view = cssViewport();
+		const pos = placeNear(cssBox(anchor.getBoundingClientRect()), node.offsetWidth, node.offsetHeight, view.width, view.height, options.align, options.gap);
 		node.style.left = `${pos.left}px`;
 		node.style.top = `${pos.top}px`;
 	};

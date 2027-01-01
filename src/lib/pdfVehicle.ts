@@ -1,6 +1,7 @@
 import type { PdfLine } from './pdfNatixis';
 import type { Asset, AssetInput } from './assets';
 import { normalizePlate, sortReadings } from './assets';
+import { todayIso } from './rangeCalendar';
 
 /**
  * Vehicle documents (PDF) → facts for its sheet. Pure module, testable with tsx. Purchase order or
@@ -190,7 +191,7 @@ export function applyVehicleDocument(asset: Asset | undefined, doc: VehicleDocum
 	const input: AssetInput = {
 		type: 'vehicule',
 		name,
-		purchaseDate: purchase && doc.date ? doc.date : (asset?.purchaseDate ?? doc.date ?? doc.premiereImmat ?? new Date().toISOString().slice(0, 10)),
+		purchaseDate: purchase && doc.date ? doc.date : (asset?.purchaseDate ?? doc.date ?? doc.premiereImmat ?? todayIso()),
 		purchasePrice: purchase ? doc.prix! : (asset?.purchasePrice ?? 0),
 		...(asset?.estimatedValue !== undefined ? { estimatedValue: asset.estimatedValue } : {}),
 		...(asset?.valueDate ? { valueDate: asset.valueDate } : {}),

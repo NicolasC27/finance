@@ -4,7 +4,9 @@
 	import { isFullscreen, layoutState, registerBlock, setFullscreen, setNaturalHeight, unregisterBlock } from '$lib/layout.svelte';
 	import { TILE_CONTEXT, type TileContext } from './TileCanvas.svelte';
 	import { tileOuterHeight } from '$lib/tileMeasure';
+	import { toCss } from '$lib/zoom';
 	import { isMenuKey } from '$lib/contextMenuModel';
+	import { TILE_GAP } from '$lib/tiles';
 
 	/**
 	 * Page block shown as a tile of its page canvas (TileCanvas): card, or bare container whose
@@ -61,6 +63,10 @@
 	let body = $state<HTMLElement | null>(null);
 	let content = $state<HTMLElement | null>(null);
 	let bodyBox = $state<{ w: number; h: number } | null>(null);
+	/** Content height in px (inner), to tell a real overflow from a few pixels. */
+	let contentHeight = $state(0);
+	/** Content a few pixels taller than its tile: it spills into the gap instead of showing a scrollbar. */
+	const spills = $derived(!!bodyBox && contentHeight > bodyBox.h + 0.5 && contentHeight - bodyBox.h <= TILE_GAP);
 
 	const box = $derived(tiled && ctx?.fixedHeights && bodyBox ? bodyBox : null);
 
@@ -97,7 +103,11 @@
 		if (!content || !host) return;
 		const el = content;
 		const section = host;
-		const ro = new ResizeObserver(() => setNaturalHeight(page, id, tileOuterHeight(section, el.getBoundingClientRect().height)));
+		const ro = new ResizeObserver(() => {
+			const h = toCss(el.getBoundingClientRect().height);
+			contentHeight = h;
+			setNaturalHeight(page, id, tileOuterHeight(section, h));
+		});
 		ro.observe(el);
 		return () => ro.disconnect();
 	});
@@ -187,7 +197,7 @@
 		{#if full}
 			<div class="flex min-h-24 items-center justify-center text-sm text-secondary">{label} · affiché en plein écran</div>
 		{:else}
-			<div class="tile-body" bind:this={body}>
+			<div class="tile-body" class:tile-spill={spills} bind:this={body}>
 				<div class="tile-content" bind:this={content}>
 					{@render children(show, tileSize, box)}
 				</div>
@@ -256,6 +266,9 @@
 		overflow: auto;
 		scrollbar-width: thin;
 	}
+	.tile-tiled > .tile-body.tile-spill {
+		overflow: visible;
+	}
 	/* Contains the margins of its children, so the measured natural height is the real one */
 	.tile-content {
 		display: flow-root;
@@ -277,7 +290,7 @@
 		transition: none;
 	}
 
-	/* Options button (also the right click), on the top edge: on hover with a mouse, always on touch screens */
+	/* Options button (also the right click), on the top edge: on hover or focus with a mouse, always on touch screens */
 	.tile-more {
 		position: absolute;
 		top: -11px;
@@ -303,7 +316,7 @@
 	.tile-more:hover {
 		color: var(--text);
 	}
-	@media (hover: none) {
+	@media (hover: none) and (pointer: coarse) {
 		.tile-more {
 			opacity: 0.8;
 		}

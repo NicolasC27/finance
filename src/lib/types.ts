@@ -20,8 +20,8 @@ export interface Transaction {
 	checked?: boolean; // Cleared operation
 	tags?: string[];
 	analysis_date?: string; // Analysis date (CM export)
-	// 'ofx' | 'qif' | 'camt': standard statements (statements.ts); 'cash': cash wallet entry (wallet.ts)
-	source?: 'demo' | 'cm-csv' | 'cm-xlsx' | 'natixis-csv' | 'kraken' | 'kraken-csv' | 'krak-pdf' | 'portage' | 'ofx' | 'qif' | 'camt' | 'manual' | 'cash';
+	// 'ofx' | 'qif' | 'camt': standard statements (statements.ts); 'cash': cash wallet entry (wallet.ts); 'bank-api': bank connection (bankApi.ts)
+	source?: 'demo' | 'cm-csv' | 'cm-xlsx' | 'natixis-csv' | 'kraken' | 'kraken-csv' | 'krak-pdf' | 'portage' | 'ofx' | 'qif' | 'camt' | 'manual' | 'cash' | 'bank-api';
 	/**
 	 * Quick entry (source 'manual') the user split from the bank operation it was paired with: never
 	 * paired automatically again.
@@ -51,6 +51,8 @@ export interface Transaction {
 	 * longer merge.
 	 */
 	dup_index?: number;
+	/** Budget line of a split operation (#328): its rank among the parts. */
+	split_part?: { n: number; of: number };
 }
 
 export type CategoryId =

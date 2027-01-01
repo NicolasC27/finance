@@ -1,4 +1,7 @@
 import './app.css';
+import { applyZoom } from './lib/zoom.svelte';
+
+applyZoom();
 import { diskState, initDiskStorage, onChangesElsewhere } from './lib/diskStorage';
 
 // Database data (donnees/budget.db, encrypted SQLite) is loaded BEFORE the app, because stores read

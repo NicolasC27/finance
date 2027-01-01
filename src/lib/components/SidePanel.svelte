@@ -9,7 +9,9 @@
 	/**
 	 * Right-hand panel for forms, options and imports.
 	 * - Desktop (≥ 1024 px): slides in from the right over the page, which does not move and stays
-	 *   usable (no backdrop, no focus trap). × or Escape closes it; a click on the page does not.
+	 *   usable (no backdrop, no focus trap). × or Escape closes it; a click on the page does only with
+	 *   `closeOutside` (settings panels), never on a control marked `data-panel-toggle` nor inside
+	 *   another dialog, menu or toast.
 	 *   The slide sits in the very block that `open` toggles: nested one block deeper, Svelte would
 	 *   treat it as a non-local transition and skip it on open and close.
 	 * - Narrow screens: fullscreen overlay with a dimmed backdrop and a focus trap, as before.
@@ -20,9 +22,10 @@
 		title,
 		onClose,
 		width = 420,
+		closeOutside = false,
 		children,
 		footer = undefined
-	}: { open: boolean; title: string; onClose: () => void; width?: number; children: Snippet; footer?: Snippet } = $props();
+	}: { open: boolean; title: string; onClose: () => void; width?: number; closeOutside?: boolean; children: Snippet; footer?: Snippet } = $props();
 
 	const panelId = `side-panel-${Math.random().toString(36).slice(2, 9)}`;
 	const titleId = `${panelId}-title`;
@@ -52,9 +55,17 @@
 			e.preventDefault();
 			onClose();
 		};
+		const onPointer = (e: PointerEvent) => {
+			const target = e.target instanceof Element ? e.target : null;
+			if (!closeOutside || !target || !isTopPanel(panelId) || drawer?.contains(target)) return;
+			if (target.closest('[data-panel-toggle], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], .toast')) return;
+			onClose();
+		};
 		window.addEventListener('keydown', onKey);
+		window.addEventListener('pointerdown', onPointer, true);
 		return () => {
 			window.removeEventListener('keydown', onKey);
+			window.removeEventListener('pointerdown', onPointer, true);
 			const active = document.activeElement;
 			if (opener && document.contains(opener) && (!active || active === document.body || !!drawer?.contains(active))) opener.focus();
 		};

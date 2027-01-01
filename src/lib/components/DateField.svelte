@@ -47,14 +47,16 @@
 		};
 		const onKey = (e: KeyboardEvent) => {
 			if (e.key !== 'Escape') return;
+			e.preventDefault();
+			e.stopImmediatePropagation();
 			open = false;
 			trigger?.focus();
 		};
 		document.addEventListener('pointerdown', onDown, true);
-		document.addEventListener('keydown', onKey);
+		window.addEventListener('keydown', onKey, true);
 		return () => {
 			document.removeEventListener('pointerdown', onDown, true);
-			document.removeEventListener('keydown', onKey);
+			window.removeEventListener('keydown', onKey, true);
 		};
 	});
 </script>

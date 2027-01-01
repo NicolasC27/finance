@@ -1,4 +1,5 @@
 <script lang="ts" module>
+	import { cssViewport, toCss } from '$lib/zoom';
 	import type { BlockSize } from '$lib/layoutModel';
 	import type { Rect } from '$lib/tiles';
 
@@ -97,7 +98,7 @@
 	 *   follows (heights are in document flow: the page height changes, what is below moves, nothing
 	 *   above is squeezed). Dragging a gutter does the same: a vertical gutter shares the width, a
 	 *   horizontal one sets the height of the row above it (double click: fit it to its content); the
-	 *   canvas bottom edge grows or shrinks the last row;
+	 *   canvas bottom edge grows or shrinks the last row (double click: fit it to its content);
 	 * - right click without dragging: the block menu (Shift + right click keeps the browser menu), with
 	 *   « Ajuster la hauteur au contenu »; the entries the clicked content offers (`use:contextActions`)
 	 *   come first, above the block entries;
@@ -112,9 +113,19 @@
 	 * Until the user changes something, the page derives its tiles from the defaults: rows from the
 	 * former order and widths, row heights from the blocks' natural heights (no stretching to the window:
 	 * no empty space inside the tiles). Stored blocks wait in the « blocs rangés » chip under the canvas.
+	 * A page may instead give its own first `preset` tree (split ratios) and ask to `fit` the window:
+	 * the canvas always takes the window height and the tiles share it (content box given to the
+	 * blocks, no page scroll, no bottom bar).
 	 */
 	/** `primary`: the canvas the palette's page commands (« Organiser la page par l'IA ») act on when a page has several. */
-	let { page, defaults, primary = true, children }: { page: string; defaults: readonly string[]; primary?: boolean; children: Snippet } = $props();
+	let {
+		page,
+		defaults,
+		primary = true,
+		preset,
+		fit = false,
+		children
+	}: { page: string; defaults: readonly string[]; primary?: boolean; preset?: TileNode; fit?: boolean; children: Snippet } = $props();
 
 	const HOLD_MS = 200;
 	const TOUCH_HOLD_MS = 450;
@@ -133,6 +144,8 @@
 	let gesture = $state(false);
 	let label = $state<{ x: number; y: number; text: string } | null>(null);
 	let menu = $state.raw<{ id: string; x: number; y: number; content: MenuItem[]; trigger: MenuTrigger | null; keyboard: boolean } | null>(null);
+	/** A right click on content shows its own entries; the block options stay folded behind one row until asked. */
+	let blockShown = $state(false);
 	let menuEl = $state<HTMLElement | null>(null);
 	let menuHeight = $state(0);
 	let menuWidth = $state(0);
@@ -146,7 +159,7 @@
 	const stored = $derived(new Set(storedIds(page)));
 	const visible = $derived(mounted.filter((id) => !stored.has(id)));
 	const saved = $derived(layoutState.tiles[page]);
-	const fixedHeights = $derived(!!saved?.tree);
+	const fixedHeights = $derived(!!saved?.tree || fit);
 	const tiled = $derived(tiledMedia && width > 0);
 
 	/**
@@ -168,6 +181,11 @@
 
 	const defaultTree = $derived.by((): TileNode | null => {
 		const order = [...effectiveOrder(layoutState.order[page], defaults), ...mounted.filter((id) => !defaults.includes(id))].filter((id) => visible.includes(id));
+		if (preset) {
+			let t = pruneTree(preset, (id) => visible.includes(id));
+			for (const id of order) if (!hasLeaf(t, id)) t = dwindleInsert(t, id, { w: Math.max(width, 800), h: Math.max(viewport, 600) });
+			return t;
+		}
 		const rows = rowsFromOrder(order, widthOf);
 		return treeFromRows(rows, widthOf, (row) => Math.max(...row.map(naturalOf)));
 	});
@@ -187,6 +205,7 @@
 	const baseHeight = $derived.by((): number => {
 		if (!tree) return 0;
 		const floor = minSize(tree).h;
+		if (fit) return Math.max(floor, viewport);
 		if (saved?.height) return Math.max(floor, saved.height);
 		const wanted = fixedHeights ? neededHeight(tree, () => PER_ROW) : neededHeight(tree, naturalOf);
 		return Math.max(floor, wanted);
@@ -255,12 +274,13 @@
 		const el = canvas;
 		const measure = () => {
 			width = el.clientWidth;
-			const top = el.getBoundingClientRect().top + window.scrollY;
-			viewport = Math.max(360, Math.round(window.innerHeight - top - 24));
+			const top = toCss(el.getBoundingClientRect().top + window.scrollY);
+			viewport = Math.max(360, Math.round(cssViewport().height - top - 24));
 		};
 		measure();
-		const ro = new ResizeObserver(() => (width = el.clientWidth));
+		const ro = new ResizeObserver(measure);
 		ro.observe(el);
+		ro.observe(document.body);
 		window.addEventListener('resize', measure);
 		return () => {
 			ro.disconnect();
@@ -344,12 +364,12 @@
 	/** Canvas coordinates of a pointer. */
 	function local(e: { clientX: number; clientY: number }): { x: number; y: number } {
 		const box = canvas?.getBoundingClientRect();
-		return { x: e.clientX - (box?.left ?? 0), y: e.clientY - (box?.top ?? 0) };
+		return { x: toCss(e.clientX - (box?.left ?? 0)), y: toCss(e.clientY - (box?.top ?? 0)) };
 	}
 
 	/** Dimensions label shown near the pointer during a resize. */
 	function showLabel(e: { clientX: number; clientY: number }, text: string): void {
-		label = { x: e.clientX + 14, y: e.clientY + 16, text };
+		label = { x: toCss(e.clientX) + 14, y: toCss(e.clientY) + 16, text };
 	}
 
 	/** Saves a tree (and the height on screen) with an undo toast. */
@@ -450,7 +470,7 @@
 			(ev) => {
 				window.getSelection()?.removeAllRanges();
 				const p = local(ev);
-				moving = { id, dx: ev.clientX - startX, dy: ev.clientY - startY, zone: dropZone(layout.tiles, { w: width, h: height }, p.x, p.y, id) };
+				moving = { id, dx: toCss(ev.clientX - startX), dy: toCss(ev.clientY - startY), zone: dropZone(layout.tiles, { w: width, h: height }, p.x, p.y, id) };
 			},
 			(_ev, cancelled) => finish(!cancelled, true)
 		);
@@ -492,8 +512,15 @@
 		if (!cancelled && changed) commit(next, text, nextHeight);
 	}
 
-	/** Vertical resize in document flow on the canvas as it was when the gesture started. */
+	/**
+	 * Vertical resize in document flow on the canvas as it was when the gesture started; in `fit` mode
+	 * the height stays the window's: the horizontal gutters on that line move instead (the row below shrinks).
+	 */
 	function flowAt(base: TileNode, baseHeight: number, y0: number, delta: number): FlowResize {
+		if (fit) {
+			const lines = layoutTiles(base, { x: 0, y: 0, w: width, h: baseHeight }).gutters.filter((g) => g.dir === 'col' && Math.abs(g.rect.y - y0) <= 2);
+			return { tree: movedEdges(base, lines.map((g) => ({ path: g.path, delta }))), height: baseHeight, delta };
+		}
 		const room = CANVAS_HEIGHT.max - baseHeight;
 		return flowResize(base, { w: width, h: baseHeight }, y0, Math.min(room, delta), TILE_GAP, MIN_TILE, CANVAS_HEIGHT.min);
 	}
@@ -515,7 +542,7 @@
 		const content = host?.querySelector<HTMLElement>('.tile-content');
 		if (!host || !content) return null;
 		host.classList.add('tile-measuring');
-		const outer = tileOuterHeight(host, content.getBoundingClientRect().height);
+		const outer = tileOuterHeight(host, toCss(content.getBoundingClientRect().height));
 		host.classList.remove('tile-measuring');
 		return outer;
 	}
@@ -551,8 +578,8 @@
 		follow(
 			e.pointerId,
 			(ev) => {
-				const dx = ev.clientX - e.clientX;
-				const dy = ev.clientY - e.clientY;
+				const dx = toCss(ev.clientX - e.clientX);
+				const dy = toCss(ev.clientY - e.clientY);
 				if (!resizing && Math.hypot(dx, dy) < 4) return;
 				if (!resizing) {
 					resizing = true;
@@ -588,12 +615,12 @@
 			e.pointerId,
 			(ev) => {
 				if (gutter.dir === 'row') {
-					draft = { tree: movedEdges(base, [{ path: gutter.path, delta: ev.clientX - e.clientX }]) };
+					draft = { tree: movedEdges(base, [{ path: gutter.path, delta: toCss(ev.clientX - e.clientX) }]) };
 					const g = layout.gutters.find((x) => x.path === gutter.path);
 					if (g) showLabel(ev, `${Math.round(g.size)} px · ${Math.round(g.avail - g.size)} px`);
 					return;
 				}
-				const flow = flowAt(base, baseHeight, gutter.rect.y, ev.clientY - e.clientY);
+				const flow = flowAt(base, baseHeight, gutter.rect.y, toCss(ev.clientY - e.clientY));
 				draft = { tree: flow.tree, height: flow.height };
 				const h = heightEndingAt(flow, gutter.rect.y);
 				if (h !== null) showLabel(ev, `${h} px de haut`);
@@ -612,7 +639,7 @@
 		follow(
 			e.pointerId,
 			(ev) => {
-				const flow = flowAt(base, start, start, ev.clientY - e.clientY);
+				const flow = flowAt(base, start, start, toCss(ev.clientY - e.clientY));
 				draft = { tree: flow.tree, height: flow.height };
 				showLabel(ev, `${flow.height} px`);
 			},
@@ -699,13 +726,15 @@
 
 	function openMenu(id: string, x: number, y: number, target: EventTarget | null = null, keyboard = false): void {
 		chipOpen = false;
+		blockShown = false;
 		menu = { id, x, y, keyboard, content: target ? collectActions(target) : [], trigger: focusedTrigger() };
 	}
 
 	/** Menu position kept inside the window (it flips left or up of the pointer when there is no room). */
 	const menuStyle = $derived.by(() => {
 		if (!menu) return '';
-		const p = clampToViewport(menu.x, menu.y, Math.max(menuWidth, 276), menuHeight, window.innerWidth, window.innerHeight);
+		const view = cssViewport();
+		const p = clampToViewport(toCss(menu.x), toCss(menu.y), Math.max(menuWidth, 276), menuHeight, view.width, view.height);
 		return `left: ${p.left}px; top: ${p.top}px; width: 276px;`;
 	});
 
@@ -786,8 +815,8 @@
 	{/if}
 </div>
 
-{#if tiled}
-	<div class="tile-foot" role="separator" aria-orientation="horizontal" aria-label="Glisser pour changer la hauteur de la page" title="Glisser pour changer la hauteur de la page" onpointerdown={startHeight}>
+{#if tiled && !fit}
+	<div class="tile-foot" role="separator" aria-orientation="horizontal" aria-label="Glisser pour changer la hauteur de la page" title="Glisser pour changer la hauteur de la page (double-clic : ajuster au contenu)" onpointerdown={startHeight} ondblclick={() => fitLine(height)}>
 		<span class="tile-foot-grip" aria-hidden="true"></span>
 	</div>
 {/if}
@@ -848,7 +877,11 @@
 		{#if menu.content.length > 0}
 			<ContextMenuItems items={menu.content} pick={pickContent} />
 			<div class="tile-menu-sep" aria-hidden="true"></div>
+			{#if !blockShown}
+				<button type="button" role="menuitem" class="tile-menu-item text-secondary" onclick={() => (blockShown = true)}><span class="flex-1">Options du bloc « {menuMeta?.title ?? 'Bloc'} »</span><span aria-hidden="true">›</span></button>
+			{/if}
 		{/if}
+		{#if menu.content.length === 0 || blockShown}
 		<p class="tile-menu-title">{menuMeta?.title ?? 'Bloc'}</p>
 		<!-- Most used actions as big icon buttons -->
 		<div class="tile-menu-quick">
@@ -889,6 +922,7 @@
 		</button>
 		{#if tiled}
 			<p class="tile-menu-help">Double-clic : plein écran · maintenir + glisser : déplacer · clic droit + glisser : taille · Maj + clic droit : menu du navigateur</p>
+		{/if}
 		{/if}
 	</div>
 {/if}

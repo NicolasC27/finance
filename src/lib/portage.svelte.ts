@@ -4,12 +4,19 @@
  * (src/lib/portage.ts), added to getBudgetTransactions().
  */
 
+import { cleanField, validAdherent, type Adherent, type AdherentText } from './biav';
 import type { CategoryId } from './types';
 import { persistJson } from './storage';
+import { undoable } from './undo.svelte';
 import { categorize, txKey } from './categories';
 import { budgetState } from './budget.svelte';
 import { getMerchantCategoryMap, getTransactions } from './store.svelte';
-import { taxAlerts, pendingMoney, portageEntries, mergePortageDocument, readPortageDocument, emptyPortage, portageTaxProvisions, matchAllReports, lastTarget, lastWithholding, type PortageYears, type ExpenseLine, type ExpenseReport, type PortageData, type TaxSetting, SWILE_DAILY_CAP } from './portage';
+import { mergeSwile, type SwileOperation, type SwileWallet } from './swile';
+import { mergeOrders, type SwileOrder } from './swileOrders';
+import { deductibleNoted, FUNDS, pendingPays, type PlanPayment } from './savingsPlan';
+import type { WawashiClaim, WawashiWithdrawal } from './wawashi';
+import { mergeLuccaReports, type LuccaClaim, type LuccaItem } from './lucca';
+import { salaryPerCost, taxAlerts, pendingMoney, portageEntries, mergePortageDocument, isKnownDocument, readPortageDocument, emptyPortage, portageTaxProvisions, matchAllReports, lastTarget, lastWithholding, voucherCostRatio, type VoucherCostRatio, type PortageYears, type ExpenseLine, type ExpenseReport, type PortageData, type TaxSetting, SWILE_DAILY_CAP } from './portage';
 
 export const PORTAGE_KEY = 'budget:portage';
 
@@ -35,7 +42,17 @@ function load(): PortageData {
 				depenses: Array.isArray(p.cheques?.depenses) ? p.cheques.depenses : []
 			},
 			swile: Array.isArray(p.swile) ? p.swile : [],
-			...(typeof p.swilePlafond === 'number' && p.swilePlafond > 0 ? { swilePlafond: p.swilePlafond } : {})
+			...(typeof p.swilePlafond === 'number' && p.swilePlafond > 0 ? { swilePlafond: p.swilePlafond } : {}),
+			...(Array.isArray(p.swileOrders) ? { swileOrders: p.swileOrders.filter((o) => o && typeof o.id === 'string' && typeof o.date === 'string' && Array.isArray(o.lines) && Array.isArray(o.documents)) } : {}),
+			...(p.swileSync && typeof p.swileSync.from === 'string' && typeof p.swileSync.at === 'string' && Array.isArray(p.swileSync.wallets) ? { swileSync: p.swileSync } : {}),
+			...(typeof p.luccaAt === 'string' ? { luccaAt: p.luccaAt } : {}),
+			...(p.wawashi && typeof p.wawashi.at === 'string' && Array.isArray(p.wawashi.claims) && Array.isArray(p.wawashi.withdrawals) ? { wawashi: p.wawashi } : {}),
+			...(Array.isArray(p.cartesUtilisees) ? { cartesUtilisees: p.cartesUtilisees.filter((n): n is string => typeof n === 'string') } : {}),
+			...(Array.isArray(p.epargne) ? { epargne: p.epargne.filter((x) => x && typeof x.id === 'string' && typeof x.date === 'string' && (x.plan === 'pei' || x.plan === 'pereco') && typeof x.match === 'number' && typeof x.voluntary === 'number') } : {}),
+			...(p.epargneFonds && typeof p.epargneFonds === 'object' ? { epargneFonds: Object.fromEntries((['pei', 'pereco'] as const).filter((k) => FUNDS.some((f) => f.id === p.epargneFonds![k])).map((k) => [k, p.epargneFonds![k]])) } : {}),
+			...(typeof p.epargneLimite === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(p.epargneLimite) ? { epargneLimite: p.epargneLimite } : {}),
+			...(validAdherent(p.adherent) ? { adherent: validAdherent(p.adherent) } : {}),
+			...(Array.isArray(p.fetched) ? { fetched: p.fetched.filter((n): n is string => typeof n === 'string') } : {})
 		};
 	} catch {
 		return emptyPortage();
@@ -43,6 +60,8 @@ function load(): PortageData {
 }
 
 export const portageState = $state({ data: load() });
+
+undoable(PORTAGE_KEY, () => (portageState.data = load()));
 
 function persist(): void {
 	if (canStore) persistJson(PORTAGE_KEY, portageState.data);
@@ -104,6 +123,13 @@ export function setTaxSetting(r: { provision?: boolean; taux?: number | null }):
 	persist();
 }
 
+const voucherRatio = $derived(voucherCostRatio(portageState.data));
+
+/** Net salary 1 € of culture voucher stands for (newest payslip with the charges), null when unknown. */
+export function getVoucherCostRatio(): VoucherCostRatio | null {
+	return voucherRatio;
+}
+
 /** Computed entries (meal vouchers, culture vouchers, expenses, tax provision): budget only, never the balances. */
 export function getPortageEntries() {
 	return entries;
@@ -126,8 +152,8 @@ export function noteOfTx(key: string): { note: ExpenseReport; ligne: ExpenseLine
 	return undefined;
 }
 
-/** Imports InfoPortage PDFs (type recognised automatically); returns a summary per file. */
-export async function importPortagePdf(files: File[]): Promise<string[]> {
+/** Imports InfoPortage PDFs (type recognised automatically); returns a summary per file. `onlyNew`: a document the tab already holds is left alone (portal fetch). */
+export async function importPortagePdf(files: File[], onlyNew = false): Promise<string[]> {
 	const { extractPdfPages } = await import('./pdfNatixis');
 	const summaries: string[] = [];
 	for (const f of files) {
@@ -135,6 +161,10 @@ export async function importPortagePdf(files: File[]): Promise<string[]> {
 			const doc = readPortageDocument(await extractPdfPages(await f.arrayBuffer()));
 			if ('error' in doc) {
 				summaries.push(`${f.name} : ${doc.error}`);
+				continue;
+			}
+			if (onlyNew && isKnownDocument(portageState.data, doc)) {
+				summaries.push(`${doc.type === 'paie' ? 'Fiche de paie' : doc.type === 'ndf' ? `Note de frais n° ${doc.v.numero}` : 'Compte d’activité'} : déjà là, gardée telle quelle`);
 				continue;
 			}
 			const r = mergePortageDocument(portageState.data, doc);
@@ -146,6 +176,13 @@ export async function importPortagePdf(files: File[]): Promise<string[]> {
 	}
 	persist();
 	return summaries;
+}
+
+/** Documents fetched from the InfoPortage portal now imported: never imported again. */
+export function markFetched(names: readonly string[]): void {
+	if (!names.length) return;
+	portageState.data = { ...portageState.data, fetched: [...new Set([...(portageState.data.fetched ?? []), ...names])].sort() };
+	persist();
 }
 
 /** Manual choice for an expense line: operation key, 'aucune', 'indemnite'; null = automatic. */
@@ -185,6 +222,106 @@ export function removeSwileSpend(id: string): void {
 	portageState.data = { ...portageState.data, swile: (portageState.data.swile ?? []).filter((x) => x.id !== id) };
 	persist();
 }
+
+/** Merges a Swile read (#258) into the portage data; counts of new and replaced entries. */
+export function applySwile(wallets: readonly SwileWallet[], operations: readonly SwileOperation[]): { added: number; replaced: number } {
+	const r = mergeSwile(portageState.data, wallets, operations, new Date().toISOString());
+	portageState.data = r.data;
+	persist();
+	return { added: r.added, replaced: r.replaced };
+}
+
+/** Gift-shop orders read from Swile (#262), merged into the known ones. */
+export function applySwileOrders(read: readonly SwileOrder[]): void {
+	portageState.data = { ...portageState.data, swileOrders: mergeOrders(portageState.data.swileOrders ?? [], read) };
+	persist();
+}
+
+/** A Wawashi read (#264): Wawashi holds the whole history, so it replaces the last one. */
+export function applyWawashi(claims: readonly WawashiClaim[], withdrawals: readonly WawashiWithdrawal[]): void {
+	portageState.data = { ...portageState.data, wawashi: { at: new Date().toISOString(), claims: [...claims], withdrawals: [...withdrawals] } };
+	persist();
+}
+
+/** A Lucca read (#271): its claims replace the previous ones as provisional expense reports of the months without a PDF. */
+export function applyLucca(claims: readonly LuccaClaim[], items: readonly LuccaItem[]): void {
+	portageState.data = { ...portageState.data, notes: mergeLuccaReports(portageState.data.notes, claims, items), luccaAt: new Date().toISOString() };
+	persist();
+}
+
+/** A PDF attached by hand to an order. */
+export function attachOrderDocument(orderId: string, name: string): void {
+	portageState.data = { ...portageState.data, swileOrders: (portageState.data.swileOrders ?? []).map((o) => (o.id === orderId ? { ...o, documents: [...new Set([...o.documents, name])] } : o)) };
+	persist();
+}
+
+/** Marks the gift card of a shop order as spent (or not). */
+export function setGiftCardUsed(orderId: string, used: boolean): void {
+	const now = new Set(portageState.data.cartesUtilisees ?? []);
+	if (used) now.add(orderId);
+	else now.delete(orderId);
+	portageState.data = { ...portageState.data, cartesUtilisees: [...now].sort() };
+	persist();
+}
+
+/** Notes a payment made on a savings plan. */
+export function addPlanPayment(payment: Omit<PlanPayment, 'id'>): void {
+	const entry: PlanPayment = { ...payment, id: `ep-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}` };
+	portageState.data = { ...portageState.data, epargne: [entry, ...(portageState.data.epargne ?? [])].sort((a, b) => b.date.localeCompare(a.date)) };
+	persist();
+}
+
+/** Takes a noted payment back. */
+export function removePlanPayment(id: string): void {
+	portageState.data = { ...portageState.data, epargne: (portageState.data.epargne ?? []).filter((x) => x.id !== id) };
+	persist();
+}
+
+/** Fund picked on one savings plan (its entry fee is counted); null goes back to the plan's default fund. */
+export function setPlanFund(plan: 'pei' | 'pereco', id: string | null): void {
+	const funds = { ...portageState.data.epargneFonds };
+	if (id && FUNDS.some((f) => f.id === id)) funds[plan] = id;
+	else delete funds[plan];
+	portageState.data = { ...portageState.data, epargneFonds: funds };
+	persist();
+}
+
+/** One coordinate of the AXA form 42d; false when the value does not fit the form (kept unchanged). */
+export function setAdherentField(key: AdherentText, value: string): boolean {
+	const clean = cleanField(key, value);
+	if (clean === null) return false;
+	const next: Adherent = { ...portageState.data.adherent };
+	if (clean) next[key] = clean;
+	else delete next[key];
+	portageState.data = { ...portageState.data, adherent: next };
+	persist();
+	return true;
+}
+
+export function setAdherentCivility(civilite: 'M' | 'Mme'): void {
+	portageState.data = { ...portageState.data, adherent: { ...portageState.data.adherent, civilite } };
+	persist();
+}
+
+/** Last day the employer confirmed for the payment window under way (AAAA-MM-JJ); null goes back to the usual windows. */
+export function setPlanDeadline(date: string | null): void {
+	const next = { ...portageState.data };
+	if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) next.epargneLimite = date;
+	else delete next.epargneLimite;
+	portageState.data = next;
+	persist();
+}
+
+/** Net salary and net taxable salary per € of salary cost, from the newest payslip (see `salaryPerCost`). */
+const salaryRatio = $derived(salaryPerCost(portageState.data));
+export const getSalaryPerCost = () => salaryRatio;
+
+/** Noted savings plan payments whose payslip is not read yet, per payslip month (see `pendingPays`). */
+const pendingPlanPays = $derived(pendingPays(portageState.data.epargne ?? [], new Set(portageState.data.paies.map((p) => p.mois)), salaryRatio));
+export const getPendingPlanPays = () => pendingPlanPays;
+
+/** Voluntary PERECO-I payments noted and wired in `year`, deductible from its income. */
+export const getPlanDeductible = (year: number): number => deductibleNoted(portageState.data.epargne ?? [], year);
 
 /** Daily Swile cap (€). */
 export function swileCap(): number {

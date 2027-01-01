@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { toCss } from '$lib/zoom';
 	import { onMount } from 'svelte';
 	import type { BalancePoint } from '$lib/data';
 	import { smoothPath } from '$lib/data';
@@ -35,9 +36,15 @@
 		formatValue = undefined,
 		/** Horizontal dashed reference line (e.g. cost basis) with a label. */
 		reference = undefined,
+		/** More reference lines (e.g. a price target), drawn like `reference`. */
+		references = [],
+		/** Annotation labels written on the plot; false: dots only, the text shows in the hover tooltip. */
+		markerLabels = true,
 		/** Balances / wealth: axis and tooltip masked in privacy mode. */
 		sensitive = false
-	}: { points: BalancePoint[]; annotations?: ChartAnnotation[]; projection?: BalancePoint[]; height?: number; formatValue?: (v: number) => string; reference?: { value: number; label: string }; sensitive?: boolean } = $props();
+	}: { points: BalancePoint[]; annotations?: ChartAnnotation[]; projection?: BalancePoint[]; height?: number; formatValue?: (v: number) => string; reference?: { value: number; label: string }; references?: { value: number; label: string }[]; markerLabels?: boolean; sensitive?: boolean } = $props();
+
+	const refLines = $derived(reference ? [reference, ...references] : references);
 
 	const uid = $props.id();
 	/** Dataset identity: a change replays the drawing (keyed block below). */
@@ -130,7 +137,7 @@
 		const t1 = (projection.length > 0 ? projection[projection.length - 1]!.date : points[points.length - 1]!.date).getTime();
 		const tSpan = t1 - t0 || 1;
 		const allBalances = [...points, ...projection].map((p) => p.balance);
-		if (reference) allBalances.push(reference.value);
+		for (const r of refLines) allBalances.push(r.value);
 		const min = Math.min(...allBalances);
 		const max = Math.max(...allBalances);
 		const span = max - min || 1;
@@ -187,10 +194,14 @@
 				const pt = pts[best]!;
 				let top = pt.y;
 				for (const q of pts) if (Math.abs(q.x - pt.x) <= 40 && q.y < top) top = q.y;
-				return { ...a, pt, top, dy: 0 };
+				return { ...a, pt, top, dy: 0, ring: 0 };
 			})
 			.filter((m): m is NonNullable<typeof m> => m !== null)
 			.sort((a, b) => a.pt.x - b.pt.x);
+		for (let i = 1; i < markers.length; i++) {
+			const cur = markers[i]!;
+			cur.ring = markers.slice(0, i).filter((m) => m.pt.i === cur.pt.i).length;
+		}
 		for (let i = 1; i < markers.length; i++) {
 			const prev = markers[i - 1]!;
 			const cur = markers[i]!;
@@ -212,16 +223,16 @@
 			gridY.push({ y, value: Math.round(v * 100) / 100 + 0 });
 		}
 
-		const refY = reference ? PAD.top + (1 - (reference.value - min) / span) * innerH * 0.92 + innerH * 0.04 : null;
+		const refs = refLines.map((r) => ({ ...r, y: PAD.top + (1 - (r.value - min) / span) * innerH * 0.92 + innerH * 0.04 }));
 
-		return { pts, line, area, zeroY, projLine, projBand, markers, xLabels, gridY, min, max, refY };
+		return { pts, line, area, zeroY, projLine, projBand, markers, xLabels, gridY, min, max, refs };
 	});
 
 	/** Hover: point closest to the cursor (nearest point). */
 	function onPointerMove(e: PointerEvent) {
 		if (!geom) return;
 		const rect = (e.currentTarget as SVGSVGElement).getBoundingClientRect();
-		const x = e.clientX - rect.left;
+		const x = toCss(e.clientX - rect.left);
 		let best = 0;
 		let bestDist = Infinity;
 		for (const p of geom.pts) {
@@ -237,10 +248,8 @@
 	const hoverPt = $derived(hover !== null && geom ? geom.pts[hover]! : null);
 	// Tooltip position clamped inside the card
 	const tooltipLeft = $derived(hoverPt && geom ? Math.min(Math.max(hoverPt.x, 76), width - 76) : 0);
-	/** Optional annotation on the hovered point (richer tooltip). */
-	const hoverAnnotation = $derived(
-		hover !== null && geom ? (geom.markers.find((m) => m.pt.i === hover) ?? null) : null
-	);
+	/** Annotations on the hovered point (richer tooltip), several when they fall on the same day. */
+	const hoverAnnotations = $derived(hover !== null && geom ? geom.markers.filter((m) => m.pt.i === hover) : []);
 </script>
 
 <div bind:this={container} class="relative w-full" style="height: {HEIGHT}px;">
@@ -320,35 +329,40 @@
 
 			<!-- X axis -->
 			{#each geom.xLabels as l, i (`${l.text}-${i}`)}
-				<text x={l.x} y={HEIGHT - 8} text-anchor="middle" font-size="11" fill="var(--text-secondary)">
+				<text x={i === geom.xLabels.length - 1 ? width - 2 : l.x} y={HEIGHT - 8} text-anchor={i === geom.xLabels.length - 1 ? 'end' : 'middle'} font-size="11" fill="var(--text-secondary)">
 					{l.text}
 				</text>
 			{/each}
 
-			<!-- Reference line (cost basis…) -->
-			{#if geom.refY !== null && reference}
+			<!-- Reference lines (cost basis, target…) -->
+			{#each geom.refs as r (r.label)}
 				<g class="pointer-events-none">
-					<line x1={PAD.left} x2={width - PAD.right} y1={geom.refY} y2={geom.refY} stroke="var(--text-secondary)" stroke-width="1" stroke-dasharray="4 4" opacity="0.8" />
-					<text x={width - PAD.right} y={geom.refY - 4} text-anchor="end" font-size="10" fill="var(--text-secondary)">{reference.label} {fmtAxis(reference.value)}</text>
+					<line x1={PAD.left} x2={width - PAD.right} y1={r.y} y2={r.y} stroke="var(--text-secondary)" stroke-width="1" stroke-dasharray="4 4" opacity="0.8" />
+					<text x={width - PAD.right} y={r.y - 4} text-anchor="end" font-size="10" fill="var(--text-secondary)">{r.label} {fmtAxis(r.value)}</text>
 				</g>
-			{/if}
+			{/each}
 
 			<!-- Annotations: salary (teal) / largest expense (amber) -->
 			{#each geom.markers as m (m.kind + m.iso)}
-				{@const color = m.kind === 'salary' ? 'var(--accent)' : 'var(--amber)'}
+				{@const color = m.kind === 'salary' ? 'var(--gain)' : 'var(--amber)'}
 				<!-- Near the edges: label shifted left/right so it does not overlap the min/max bounds -->
 				{@const edge = m.pt.x > width * 0.72 ? 'end' : m.pt.x < width * 0.28 ? 'start' : 'middle'}
 				{@const labelX = edge === 'end' ? m.pt.x - 10 : edge === 'start' ? m.pt.x + 10 : Math.min(Math.max(m.pt.x, 44), width - 52)}
 				<!-- Above the local peak of the curve; below it when close to the top of the frame -->
 				{@const labelY = (m.top < 56 ? m.pt.y + 24 : m.top - 12) + (m.top < 56 ? m.dy : -m.dy)}
 				<g class="pointer-events-none">
-					<circle cx={m.pt.x} cy={m.pt.y} r="7" fill={color} opacity="0.18" />
-					<circle cx={m.pt.x} cy={m.pt.y} r="3.5" fill={color} stroke="var(--bg)" stroke-width="2" />
+					{#if m.ring === 0}
+						<circle cx={m.pt.x} cy={m.pt.y} r="7" fill={color} opacity="0.18" />
+						<circle cx={m.pt.x} cy={m.pt.y} r="3.5" fill={color} stroke="var(--bg)" stroke-width="2" />
+					{:else}
+						<!-- Same day as another marker: a ring around its dot, never hidden under it -->
+						<circle cx={m.pt.x} cy={m.pt.y} r={5.5 + 3 * m.ring} fill="none" stroke={color} stroke-width="1.5" />
+					{/if}
 					<!-- Label + signed amount, same shape for every annotation -->
 					<!-- Halo in the card colour: the curve no longer crosses the text ('−890 €' read as '+890 €') -->
-					<text x={labelX} y={labelY} text-anchor={edge} font-size="11" font-weight="600" fill={color} paint-order="stroke" stroke="var(--surface)" stroke-width="4" stroke-linejoin="round">
+					{#if markerLabels}<text x={labelX} y={labelY} text-anchor={edge} font-size="11" font-weight="600" fill={color} paint-order="stroke" stroke="var(--surface)" stroke-width="4" stroke-linejoin="round">
 						{m.text ?? `${m.label} ${m.kind === 'salary' ? '+' : '−'}${formatEURCompact(m.amount)}`}
-					</text>
+					</text>{/if}
 				</g>
 			{/each}
 
@@ -374,7 +388,7 @@
 		{#if hoverPt && hover !== null}
 			<div
 				class="pointer-events-none absolute z-10 -translate-x-1/2 rounded-lg border px-3 py-2 text-xs"
-				style="left: {tooltipLeft}px; top: {Math.max(hoverPt.y - (hoverAnnotation ? 98 : 76), 0)}px; border-color: var(--border); background-color: var(--surface);"
+				style="left: {tooltipLeft}px; top: {Math.max(hoverPt.y - 76 - 22 * hoverAnnotations.length, 0)}px; border-color: var(--border); background-color: var(--surface);"
 			>
 				<p class="mb-0.5 font-medium whitespace-nowrap text-secondary capitalize">
 					{formatDate(drawn[hover]!.iso)}
@@ -387,19 +401,16 @@
 					{@const cur = drawn[hover]!.balance}
 					{@const pct = changePct(prev, cur)}
 					{#if cur !== prev}
-						<p class="tabular whitespace-nowrap text-[11px]" style="color: {cur > prev ? 'var(--accent)' : 'var(--amber)'};">
+						<p class="tabular whitespace-nowrap text-[11px]" style="color: {cur > prev ? 'var(--gain)' : 'var(--amber)'};">
 							{cur > prev ? '+' : '−'}{fmtTip(Math.abs(cur - prev))}{pct !== null && Math.abs(pct) >= 0.1 ? ` · ${cur > prev ? '+' : '−'}${Math.abs(pct).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %` : ''}
 						</p>
 					{/if}
 				{/if}
-				{#if hoverAnnotation}
-					<p
-						class="tabular mt-1 whitespace-nowrap"
-						style="color: {hoverAnnotation.kind === 'salary' ? 'var(--accent)' : 'var(--amber)'};"
-					>
-						{hoverAnnotation.text ?? `${hoverAnnotation.label} · ${hoverAnnotation.kind === 'salary' ? '+' : '−'}${formatEUR(hoverAnnotation.amount)}`}
+				{#each hoverAnnotations as a (a.kind + a.iso)}
+					<p class="tabular mt-1 whitespace-nowrap" style="color: {a.kind === 'salary' ? 'var(--gain)' : 'var(--amber)'};">
+						{a.text ?? `${a.label} · ${a.kind === 'salary' ? '+' : '−'}${formatEUR(a.amount)}`}
 					</p>
-				{/if}
+				{/each}
 			</div>
 		{/if}
 

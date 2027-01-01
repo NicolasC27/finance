@@ -141,7 +141,7 @@
 						<div class="mt-2 flex gap-2">
 							{#if b.type === 'vehicule'}<a href="/voiture" class="btn btn-accent btn-sm">Fiche véhicule</a>{/if}
 							<button type="button" class="btn btn-secondary btn-sm" onclick={() => openForm(b)}>Modifier</button>
-							<button type="button" class="btn btn-secondary btn-sm" style="color: var(--amber);" onclick={() => remove(b)}>Supprimer</button>
+							<button type="button" class="btn btn-secondary btn-sm link-danger" onclick={() => remove(b)}>Supprimer</button>
 						</div>
 					</div>
 				{/if}

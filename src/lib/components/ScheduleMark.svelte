@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { merchantLogo } from '$lib/merchantLogos';
+	import { merchantInitial } from '$lib/merchant';
 	import { groupColor, groupLabel, type ScheduleGroup } from '$lib/schedule';
 	import { uiState } from '$lib/ui.svelte';
 	import AccountIcon from './AccountIcon.svelte';
@@ -10,8 +11,9 @@
 	/**
 	 * Mark of a deadline: the logo of its brand when `label` (given for detected direct debits only:
 	 * loan, goal and vehicle names are the user's words) names a known one and « Logos des marques »
-	 * is on, otherwise the mark of its group. Budget categories keep their category icon;
-	 * loans and employee savings take the icons of their account types, goals a flag of the same hand.
+	 * is on, the initial of the merchant when a label is given without a known logo (one language with
+	 * the operation lists), otherwise the mark of its group: category icon, account-type icons for
+	 * loans and employee savings, a flag of the same hand for goals.
 	 */
 	let { group, size = 24, label = '' }: { group: ScheduleGroup; size?: number; label?: string } = $props();
 
@@ -21,6 +23,10 @@
 
 {#if logo}
 	<BrandMark {logo} color={groupColor(group)} {size} title={logo.name} />
+{:else if label}
+	<Mark color={groupColor(group)} {size} title="{label} · {groupLabel(group)}">
+		<span class="mark-initial" aria-hidden="true">{merchantInitial(label)}</span>
+	</Mark>
 {:else}
 	<Mark color={groupColor(group)} {size} title={groupLabel(group)}>
 		{#if group === 'loan'}

@@ -1,9 +1,10 @@
 import type { CategoryId, Transaction } from './types';
 import { signedAmount } from './data';
 import { categorize, getCategory, type MerchantCategoryMap } from './categories';
-import { cleanLabel, formatDate, formatEUR, monthKeyOf, truncateLabel } from './format';
+import { cleanLabel, formatEUR, truncateLabel } from './format';
 import { flowKind } from './flow';
-import { monthTotals, dailyCumulativeSpend, isBudgetFlow, daysInMonth as monthDays, type CatOf } from './totals';
+import { monthTotals, monthSpend, expenseBudgetTotal, dailyCumulativeSpend, isBudgetFlow, daysInMonth as monthDays, type CatOf } from './totals';
+import { inPeriod } from './period';
 
 /**
  * Rule-based insight engine (no AI): pure, testable functions deriving
@@ -11,7 +12,7 @@ import { monthTotals, dailyCumulativeSpend, isBudgetFlow, daysInMonth as monthDa
  * month.
  */
 
-export type InsightIcon = 'trend' | 'projection' | 'expense' | 'budget';
+export type InsightIcon = 'trend' | 'expense' | 'budget';
 export type InsightTone = 'teal' | 'amber' | 'neutral';
 
 export interface Insight {
@@ -23,7 +24,7 @@ export interface Insight {
 
 /** Significance thresholds for a category change. */
 const MIN_DELTA_PCT = 15;
-const MIN_DELTA_EUR = 30;
+const MIN_DELTA_EUR = 50;
 
 /** "YYYY-MM" key shifted by `delta` months; an empty key (no data) is returned unchanged. */
 export function shiftMonthKey(monthKey: string, delta: number): string {
@@ -68,7 +69,7 @@ export interface CategoryVariation {
 
 /**
  * Top spending changes per category vs the previous month: significant ones
- * only (|Δ| ≥ 15 % and ≥ 30 €), sorted by decreasing |Δ €|.
+ * only (|Δ| ≥ 15 % and ≥ 50 €), sorted by decreasing |Δ €|.
  * Current month (`cutoffDay`): compared with the previous month STOPPED AT THE
  * SAME DAY — before, on Oct 3rd it showed « Logement : −100 % » against the
  * whole of September.
@@ -79,11 +80,12 @@ export function categoryVariations(
 	monthKey: string,
 	limit = 2,
 	merchantMap?: MerchantCategoryMap,
-	cutoffDay?: number | null
+	cutoffDay?: number | null,
+	prevKey = shiftMonthKey(monthKey, -1)
 ): CategoryVariation[] {
 	if (!monthKey) return [];
 	const current = spendByCategory(txs, overrides, monthKey, merchantMap);
-	const previous = spendByCategory(txs, overrides, shiftMonthKey(monthKey, -1), merchantMap, cutoffDay);
+	const previous = spendByCategory(txs, overrides, prevKey, merchantMap, cutoffDay);
 	const ids = new Set<CategoryId>([...current.keys(), ...previous.keys()]);
 	const out: CategoryVariation[] = [];
 	for (const id of ids) {
@@ -121,7 +123,7 @@ export function biggestExpense(
 	let worst: Transaction | null = null;
 	let worstCat: CategoryId = 'autre';
 	for (const tx of txs) {
-		if (!isBudgetFlow(tx) || monthKeyOf(tx.booking_date) !== monthKey) continue;
+		if (!isBudgetFlow(tx) || !inPeriod(monthKey, tx.booking_date)) continue;
 		if (signedAmount(tx) >= 0) continue;
 		if (worst && signedAmount(tx) >= signedAmount(worst)) continue;
 		const cat = categorize(tx, overrides, undefined, merchantMap);
@@ -138,9 +140,9 @@ export function biggestExpense(
 }
 
 /**
- * Remaining budget of the month: budgets minus the month's NET spending (same
- * figure as the Budget page — it used to take all gross outflows and showed a
- * huge overrun while the Budget page showed a small one).
+ * Remaining budget of the month: expense envelopes minus the month's NET
+ * spending (monthSpend, the Budget page's figure — it used to take all gross
+ * outflows and showed a huge overrun while the Budget page showed a small one).
  */
 export function budgetRemaining(
 	txs: Transaction[],
@@ -148,17 +150,19 @@ export function budgetRemaining(
 	monthKey: string,
 	catOf: CatOf
 ): { remaining: number; total: number } | null {
-	const total = Object.values(budgets).reduce((sum, v) => sum + (v ?? 0), 0);
+	const total = expenseBudgetTotal(budgets);
 	if (total <= 0 || !monthKey) return null;
-	return { remaining: Math.round((total - monthTotals(txs, monthKey, catOf).expenses) * 100) / 100, total };
+	return { remaining: Math.round((total - monthSpend(txs, monthKey, catOf).total) * 100) / 100, total };
 }
 
 /**
- * Builds the ordered list of the month's insights: category changes,
- * projection, remaining budget, biggest expense. A spending increase is an
- * alert (amber), a decrease is favourable (teal). The projection is the
- * balance chart's one (real balance + average flow of current accounts), plus
- * a cumulative total from zero.
+ * Builds the ordered list of the month's insights: remaining budget first
+ * (the card keeps three sentences, it must never be the one cut), category
+ * changes in €, biggest expense. A spending increase is an alert (amber), a
+ * decrease is favourable (teal). Category changes only on a complete month:
+ * on a partial one a bill debited two days apart reads as a large change.
+ * No balance projection: an extrapolated average flow is below the 80 %
+ * reliability bar.
  */
 export function buildInsights(
 	txs: Transaction[],
@@ -167,36 +171,13 @@ export function buildInsights(
 	monthKey: string,
 	merchantMap?: MerchantCategoryMap,
 	opts: {
-		/** Current month: cut-off day (comparison with the previous month at the same date). */
+		/** Partial month: cut-off day (category changes are left out). */
 		cutoffDay?: number | null;
-		/** End-of-month projection of the balance chart (REAL balance of current accounts). */
-		projection?: { balance: number; endIso: string } | null;
+		/** Previous period (a pay period has no calendar neighbour); the previous calendar month by default. */
+		prevKey?: string;
 	} = {}
 ): Insight[] {
 	const out: Insight[] = [];
-	const prevLabel = opts.cutoffDay ? `vs le ${opts.cutoffDay} du mois dernier` : 'vs mois dernier';
-
-	for (const v of categoryVariations(txs, overrides, monthKey, 2, merchantMap, opts.cutoffDay)) {
-		const sign = v.deltaEur >= 0 ? '+' : '−';
-		out.push({
-			id: `variation-${v.categoryId}`,
-			icon: 'trend',
-			tone: v.deltaEur >= 0 ? 'amber' : 'teal',
-			text:
-				v.previous > 0
-					? `${v.label} : ${sign}${Math.abs(v.deltaPct)} % ${prevLabel}`
-					: `${v.label} : ${formatEUR(v.current)} ce mois, rien ${opts.cutoffDay ? `au ${opts.cutoffDay} du mois dernier` : 'le mois dernier'}`
-		});
-	}
-
-	if (opts.projection) {
-		out.push({
-			id: 'projection',
-			icon: 'projection',
-			tone: 'neutral',
-			text: `Au rythme actuel, solde projeté de ${formatEUR(opts.projection.balance)} le ${formatDate(opts.projection.endIso)}`
-		});
-	}
 
 	const budget = budgetRemaining(txs, budgets, monthKey, catOfFor(overrides, merchantMap));
 	if (budget) {
@@ -208,6 +189,16 @@ export function buildInsights(
 				budget.remaining >= 0
 					? `Il vous reste ${formatEUR(budget.remaining)} de budget sur ${formatEUR(budget.total)} ce mois`
 					: `Budget dépassé de ${formatEUR(-budget.remaining)} ce mois`
+		});
+	}
+
+	const variations = opts.cutoffDay ? [] : categoryVariations(txs, overrides, monthKey, 2, merchantMap, undefined, opts.prevKey);
+	for (const v of variations) {
+		out.push({
+			id: `variation-${v.categoryId}`,
+			icon: 'trend',
+			tone: v.deltaEur >= 0 ? 'amber' : 'teal',
+			text: v.previous > 0 ? `${v.label} : ${v.deltaEur >= 0 ? '+' : '−'}${formatEUR(Math.abs(v.deltaEur))} vs mois dernier` : `${v.label} : ${formatEUR(v.current)} ce mois, rien le mois dernier`
 		});
 	}
 

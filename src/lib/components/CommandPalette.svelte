@@ -1,6 +1,7 @@
 <script lang="ts">
-	import { tick } from 'svelte';
-	import { uiState, showToast, showSuccess, toggleAccountBadges, toggleBrandLogos, toggleCompactRows, togglePrivacy } from '$lib/ui.svelte';
+	import { tick, untrack } from 'svelte';
+	import { uiState, showToast, showSuccess, toggleAccountBadges, toggleBrandLogos, toggleCompactRows, togglePrivacy, setSidebarMode, sidebarMode, SIDEBAR_MODE_LABELS, type SidebarMode } from '$lib/ui.svelte';
+	import { openCalculator } from '$lib/calculator.svelte';
 	import { navigate, type RoutePath } from '$lib/router.svelte';
 	import { getTransactions, resetImported, restoreImported } from '$lib/store.svelte';
 	import { layoutState, toggleWide, resetLayout, resetPage, setFullscreen, setDensity, DENSITY_LABELS, type Density } from '$lib/layout.svelte';
@@ -8,21 +9,42 @@
 	import { downloadBackup, pickAndRestore } from '$lib/backup';
 	import { pickAndRestoreEncrypted } from '$lib/autoBackup.svelte';
 	import { organizeCurrentPage } from '$lib/aiOrganize.svelte';
-	import { cleanLabel, formatEUR, formatDate } from '$lib/format';
+	import { cleanLabel, formatEUR, formatDate, monthKeyOf, sensitiveEUR } from '$lib/format';
 	import { signedAmount } from '$lib/data';
+	import { CATEGORIES, categorize, getCategory, txKey } from '$lib/categories';
+	import { budgetState } from '$lib/budget.svelte';
+	import { getMerchantCategoryMap } from '$lib/store.svelte';
+	import { listLabel, merchantSearchQuery, transactionSearchText } from '$lib/merchantSearch';
+	import { fold, parseComparison, parseRecategorise, parseSearch, SEARCH_WORDS, type SearchQuery } from '$lib/searchQuery';
+	import { buildLexicon, correctQuery, wordsOf, type Fix } from '$lib/searchLexicon';
+	import { askSearchAi, forgetSearchMemory, learnedCount, learnFixes, learnRewrite, searchMemory, sentenceKey } from '$lib/searchMemory.svelte';
+	import { relayConfig } from '$lib/quickEntry.svelte';
+	import { addRule, extractKeyword, isGenericKeyword } from '$lib/rules.svelte';
+	import { patchOverrides } from '$lib/budget.svelte';
+	import { isComputedEntry } from '$lib/data';
+	import { forgetSearch, recentState, rememberSearch } from '$lib/recents.svelte';
+	import { matchesTxFilters, sidebarState, viewPeriodLabel, viewTxFilter } from '$lib/sidebar.svelte';
+	import { getListedTransactions } from '$lib/transfers.svelte';
+	import { todayIso } from '$lib/forecast';
+	import Sparkline from './Sparkline.svelte';
+	import type { CategoryId, Transaction } from '$lib/types';
 
 	import { THEMES, type Theme } from '$lib/theme';
 	import { moduleOfRoute, type ModuleId } from '$lib/modules';
 	import { isModuleActive } from '$lib/modules.svelte';
+	import { isLuccaConnected, openLuccaDraft } from '$lib/lucca.svelte';
 	import { modal } from '$lib/actions/modal';
 
 	/**
-	 * Command palette (Cmd/Ctrl+K): centred overlay, grouped search Pages / Actions / Appearance /
-	 * Transactions (fuzzy top 8), full keyboard navigation, match highlighting, 150 ms animations.
+	 * Command palette (Cmd/Ctrl+K): centred overlay, accents ignored. Empty: recent searches and pinned
+	 * views first. Typed: an instant answer for searches in everyday words (« lidl > 30 septembre »:
+	 * count and total before opening), then pages, categories and merchants (with their last six
+	 * months), actions, appearance and single operations (opened in place). Full keyboard navigation,
+	 * match highlighting, 150 ms animations.
 	 */
 	let { onSelectTheme }: { onSelectTheme: (t: Theme) => void } = $props();
 
-	type Group = 'Pages' | 'Actions' | 'Apparence' | 'Transactions';
+	type Group = 'Recherche' | 'Récents' | 'Vues' | 'Pages' | 'Catégories' | 'Marchands' | 'Actions' | 'Apparence' | 'Transactions';
 
 	interface PaletteItem {
 		id: string;
@@ -33,6 +55,14 @@
 		run: () => void;
 		/** Page or command of a module: hidden while the module is switched off. */
 		module?: ModuleId;
+		/** Last six months (merchants, categories). */
+		spark?: number[];
+		/** Two totals side by side (a comparison). */
+		bars?: [number, number];
+		/** Stays open after running (a recent search fills the field). */
+		keepOpen?: boolean;
+		/** Removable from the list (recent search). */
+		onRemove?: () => void;
 	}
 
 	let query = $state('');
@@ -41,7 +71,10 @@
 
 	/** Fuzzy subsequence score: null when there is no match, lower is better. */
 	function fuzzy(text: string, q: string): { score: number; matches: number[] } | null {
-		const t = text.toLowerCase();
+		const t = fold(text);
+		q = fold(q);
+		const at = t.indexOf(q);
+		if (at >= 0) return { score: at - 10 + text.length * 0.01, matches: Array.from({ length: q.length }, (_, i) => at + i) };
 		let ti = 0;
 		const matches: number[] = [];
 		for (const ch of q) {
@@ -51,6 +84,7 @@
 			ti = idx + 1;
 		}
 		const span = matches[matches.length - 1]! - matches[0]!;
+		if (q.length >= 3 && span > q.length * 2 + 2) return null;
 		return { score: matches[0]! * 2 + span + text.length * 0.01, matches };
 	}
 
@@ -65,10 +99,17 @@
 		{ href: '/crypto', label: 'Crypto', hint: 'Portefeuille Kraken, gains, positions' },
 		{ href: '/rapport', label: 'Rapport mensuel', hint: 'Synthèse du mois, imprimable' },
 		{ href: '/ia', label: 'Analyse IA', hint: 'Questions, modifications et rapports par Claude (relais local)' },
-		{ href: '/portage', label: 'Portage', hint: 'Activité, salaire, notes de frais, tickets resto, chèques culture' },
+		{ href: '/portage', label: 'Portage', hint: 'Activité, salaire, notes de frais, impôt' },
+		{ href: '/avantages', label: 'Avantages', hint: 'Titres-restaurant Swile, chèques culture, cartes cadeaux, Wawashi' },
+		{ href: '/envies', label: 'Envies', hint: 'Produits gardés pour plus tard, plugin navigateur' },
+		{ href: '/cra', label: 'CRA', hint: 'Compte rendu d’activité du mois, jours travaillés, PDF signé' },
+		{ href: '/sante', label: 'Santé', hint: 'Remboursements ameli, franchises, décomptes PDF' },
 		{ href: '/voiture', label: 'Voiture', hint: 'Fiche véhicule : compteur, coût par mois, contrôle technique' },
+		{ href: '/energie', label: 'Énergie', hint: 'Compteur Linky : kWh par mois, prix réel du kWh, régularisation' },
+		{ href: '/maison', label: 'Maison', hint: 'Température et humidité par pièce, prises connectées, déshumidificateur' },
 		{ href: '/historique', label: 'Historique des données', hint: 'Points de restauration : différences, revenir en arrière' },
 		{ href: '/simulateur', label: 'Simulateur', hint: 'Et si… : crédit, déménagement, revenu en baisse, nouvel abonnement' },
+		{ href: '/bilan', label: 'Bilan', hint: 'Dépenses, épargne, points à surveiller et trajectoire à 10 ans, avec la lecture de l’IA' },
 		{ href: '/impot', label: 'Impôt sur le revenu', hint: 'Estimation de l’année, prélèvement à la source, régularisation de septembre' }
 	];
 
@@ -92,6 +133,58 @@
 				hint: 'En une phrase, comptée tout de suite (touche +)',
 				run: () => {
 					uiState.quickEntryOpen = true;
+				}
+			},
+			{
+				id: 'action-calculator',
+				group: 'Actions',
+				label: 'Calculatrice',
+				hint: 'Flottante, sur toutes les pages (touche =)',
+				run: () => openCalculator()
+			},
+			...(learnedCount() > 0
+				? [
+						{
+							id: 'action-forget-search',
+							group: 'Actions' as const,
+							label: 'Recherche : oublier ce qu’elle a appris',
+							hint: `${learnedCount()} fautes, mots et phrases retenus`,
+							run: () => {
+								forgetSearchMemory();
+								showSuccess('La recherche a tout oublié');
+							}
+						}
+					]
+				: []),
+			...(isLuccaConnected()
+				? [
+						{
+							id: 'action-lucca-draft',
+							group: 'Actions' as const,
+							label: 'Nouvelle note de frais Lucca',
+							hint: 'Brouillon sans achat carte : télétravail, forfait…',
+							module: 'portage' as const,
+							run: () => openLuccaDraft()
+						}
+					]
+				: []),
+			{
+				id: 'action-rescue-xlsx',
+				group: 'Actions',
+				label: 'Exporter le classeur Excel de secours',
+				hint: 'Opérations, budget par mois, paies, notes de frais, santé : lisible sans l’app',
+				run: () => {
+					uiState.backupDialogOpen = true;
+				}
+			},
+			{
+				id: 'action-rules',
+				group: 'Actions',
+				label: 'Règles apprises',
+				hint: 'Libellé → catégorie : suggestions, modifier, supprimer',
+				run: () => {
+					uiState.rulesFocus = '';
+					uiState.rulesPanelOpen = true;
 				}
 			},
 			{
@@ -157,6 +250,15 @@
 				hint: 'Thème, densité, sauvegardes, clés Kraken (Ctrl+,)',
 				run: () => {
 					uiState.settingsOpen = true;
+				}
+			},
+			{
+				id: 'action-changelog',
+				group: 'Actions',
+				label: 'Nouveautés',
+				hint: 'Ce qui a changé à chaque version',
+				run: () => {
+					uiState.changelogOpen = true;
 				}
 			},
 			{
@@ -288,6 +390,15 @@
 					run: () => setDensity(d)
 				})
 			),
+			...(['full', 'icons', 'labels'] as SidebarMode[]).map(
+				(m): PaletteItem => ({
+					id: `sidebar-${m}`,
+					group: 'Apparence',
+					label: `Barre latérale : ${SIDEBAR_MODE_LABELS[m].toLowerCase()}${sidebarMode() === m ? ' (actuelle)' : ''}`,
+					hint: m === 'full' ? 'Noms des pages et cartes' : m === 'icons' ? 'Repliée, icônes seules' : 'Repliée, un nom court sous chaque icône',
+					run: () => setSidebarMode(m)
+				})
+			),
 			{
 				id: 'compact-rows',
 				group: 'Apparence',
@@ -321,129 +432,429 @@
 		];
 	}
 
+	const catOf = (tx: Transaction): CategoryId => categorize(tx, budgetState.overrides, undefined, getMerchantCategoryMap());
+
+	/** The six months ending with the current one (« AAAA-MM »). */
+	function lastMonths(): string[] {
+		const today = todayIso();
+		const [y, m] = [Number(today.slice(0, 4)), Number(today.slice(5, 7))];
+		return Array.from({ length: 6 }, (_, i) => {
+			const d = new Date(Date.UTC(y, m - 6 + i, 1));
+			return d.toISOString().slice(0, 7);
+		});
+	}
+
+	/** Spending per category and per merchant over the last six months, built when first searched. */
+	const spending = $derived.by(() => {
+		const months = lastMonths();
+		const index = new Map(months.map((m, i) => [m, i]));
+		const byCat = new Map<CategoryId, number[]>();
+		const merchants = new Map<string, { name: string; sample: Transaction; count: number; total: number; months: number[] }>();
+		for (const tx of getTransactions()) {
+			const i = index.get(monthKeyOf(tx.booking_date || tx.value_date));
+			if (i === undefined) continue;
+			const amount = signedAmount(tx);
+			const cat = catOf(tx);
+			const row = byCat.get(cat) ?? new Array<number>(6).fill(0);
+			row[i]! += -amount;
+			byCat.set(cat, row);
+			const name = listLabel(tx);
+			if (!name) continue;
+			const key = fold(name);
+			const m = merchants.get(key) ?? { name, sample: tx, count: 0, total: 0, months: new Array<number>(6).fill(0) };
+			m.count++;
+			m.total += amount;
+			m.months[i]! += Math.abs(amount);
+			merchants.set(key, m);
+		}
+		return { months, byCat, merchants: [...merchants.values()] };
+	});
+
+	type MerchantShare = { name: string; sample: Transaction; count: number; total: number };
+
 	/**
-	 * Structured query: 'amazon mars', '> 200', '< 50 juin 2025', '2025', 'morgan'. Amounts, months
-	 * (with or without a year) and year are extracted; the rest is the searched text. When at least
-	 * one structured criterion is present, an 'Ouvrir Transactions filtrées' command comes first.
+	 * Operations a search in everyday words covers: the list Transactions will show, by its own rules.
+	 * `byMerchant` collects them per merchant when given.
 	 */
-	const MONTHS: [RegExp, number][] = [
-		[/^janv?(ier)?\.?$/, 1], [/^f[ée]vr?(ier)?\.?$/, 2], [/^mars$/, 3], [/^avr(il)?\.?$/, 4], [/^mai$/, 5], [/^juin$/, 6],
-		[/^juil(let)?\.?$/, 7], [/^ao[uû]t$/, 8], [/^sept?(embre)?\.?$/, 9], [/^oct(obre)?\.?$/, 10], [/^nov(embre)?\.?$/, 11], [/^d[ée]c(embre)?\.?$/, 12]
-	];
-	function parseQuery(raw: string): { text: string; min?: number; max?: number; from?: string; to?: string; label: string } | null {
-		const tokens = raw.trim().toLowerCase().split(/\s+/).filter(Boolean);
-		const text: string[] = [];
-		let min: number | undefined;
-		let max: number | undefined;
-		let month: number | undefined;
-		let year: number | undefined;
-		for (let i = 0; i < tokens.length; i++) {
-			const t = tokens[i]!;
-			let m = /^([<>])=?(\d+(?:[.,]\d+)?)(?:€|e)?$/.exec(t);
-			if (!m && /^[<>]=?$/.test(t) && tokens[i + 1] && /^\d+(?:[.,]\d+)?(?:€|e)?$/.test(tokens[i + 1]!)) {
-				m = [t, t[0]!, tokens[i + 1]!] as unknown as RegExpExecArray;
-				i++;
-			}
-			if (m) {
-				const v = Number(m[2]!.replace(',', '.').replace(/[€e]$/, ''));
-				if (m[1] === '>') min = v;
-				else max = v;
-				continue;
-			}
-			if (/^(19|20)\d{2}$/.test(t)) {
-				year = Number(t);
-				continue;
-			}
-			const mo = MONTHS.find(([re]) => re.test(t));
-			if (mo) {
-				month = mo[1];
-				continue;
-			}
-			text.push(t);
+	function answer(s: SearchQuery, byMerchant?: Map<string, MerchantShare>): { count: number; total: number } {
+		const text = fold(s.text.trim());
+		const filters = { categoryId: s.categoryId, type: s.type, minAmount: s.min, maxAmount: s.max };
+		let count = 0;
+		let total = 0;
+		for (const tx of getListedTransactions()) {
+			if (!matchesTxFilters(tx, filters, s.from ?? '', s.to ?? '', text)) continue;
+			count++;
+			total += signedAmount(tx);
+			const name = byMerchant ? listLabel(tx).replace(/ · [^·]+ \d{4}$/, '') : '';
+			if (!name) continue;
+			const share = byMerchant!.get(fold(name)) ?? { name, sample: tx, count: 0, total: 0 };
+			share.count++;
+			share.total += signedAmount(tx);
+			byMerchant!.set(fold(name), share);
 		}
-		if (min === undefined && max === undefined && month === undefined && year === undefined) return null;
-		let from: string | undefined;
-		let to: string | undefined;
-		const parts: string[] = [];
-		if (month !== undefined) {
-			const y = year ?? new Date().getFullYear();
-			const last = new Date(y, month, 0).getDate();
-			from = `${y}-${String(month).padStart(2, '0')}-01`;
-			to = `${y}-${String(month).padStart(2, '0')}-${String(last).padStart(2, '0')}`;
-			parts.push(new Intl.DateTimeFormat('fr-FR', { month: 'long', year: 'numeric' }).format(new Date(y, month - 1, 1)));
-		} else if (year !== undefined) {
-			from = `${year}-01-01`;
-			to = `${year}-12-31`;
-			parts.push(String(year));
-		}
-		if (min !== undefined) parts.push(`> ${min} €`);
-		if (max !== undefined) parts.push(`< ${max} €`);
-		const textJoined = text.join(' ');
-		if (textJoined) parts.unshift(`« ${textJoined} »`);
-		return { text: textJoined, min, max, from, to, label: parts.join(' · ') };
+		return { count, total: Math.round(total * 100) / 100 };
 	}
 
 	/**
-	 * Results grouped and scored for the query: Pages and Actions by fuzzy match on the label, sorted
-	 * by score; Transactions by fuzzy match on label + note, top 8.
+	 * The merchants that make most of a comparison's gap (« dont Lidl +42 € »), when both sides
+	 * search the same text: in spending, + is spent more on the left side.
+	 */
+	function whyItems(
+		left: SearchQuery,
+		right: SearchQuery,
+		byLeft: Map<string, MerchantShare>,
+		byRight: Map<string, MerchantShare>,
+		spending: boolean,
+		open: (s: SearchQuery) => () => void
+	): PaletteItem[] {
+		const keys = new Set([...byLeft.keys(), ...byRight.keys()]);
+		if (fold(left.text) !== fold(right.text) || keys.size < 2) return [];
+		return [...keys]
+			.map((k) => {
+				const [l, r] = [byLeft.get(k), byRight.get(k)];
+				const gap = (l?.total ?? 0) - (r?.total ?? 0);
+				return { share: (l ?? r)!, inLeft: l?.count ?? 0, inRight: r?.count ?? 0, change: Math.round((spending ? -gap : gap) * 100) / 100 };
+			})
+			.filter((d) => Math.abs(d.change) >= 1)
+			.sort((p, q) => Math.abs(q.change) - Math.abs(p.change))
+			.slice(0, 3)
+			.map(
+				(d): PaletteItem => ({
+					id: `compare-why-${d.share.name}`,
+					group: 'Recherche',
+					label: `dont ${d.share.name}`,
+					hint: `${signed(d.change)} · ${d.inLeft} op. contre ${d.inRight}`,
+					run: open({ ...(d.inLeft ? left : right), text: merchantSearchQuery(d.share.sample) })
+				})
+			);
+	}
+
+	const signed = (n: number) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${sensitiveEUR(Math.abs(n))}`;
+	const plural = (n: number, w: string) => `${n} ${w}${n > 1 ? 's' : ''}`;
+
+	/**
+	 * « lidl → alimentation »: how many operations hold the text and where they are now; Enter moves
+	 * them and adds a rule per merchant for the next imports (one Ctrl+Z undoes both).
+	 */
+	function recategoriseItem(text: string, categoryId: CategoryId): PaletteItem {
+		const q = fold(text);
+		const target = getCategory(categoryId).label;
+		const ops = getListedTransactions().filter((tx) => !isComputedEntry(tx) && fold(`${cleanLabel(tx.remittance_information)} ${listLabel(tx)}`).includes(q));
+		const now = new Map<CategoryId, number>();
+		for (const tx of ops) now.set(catOf(tx), (now.get(catOf(tx)) ?? 0) + 1);
+		const moving = ops.filter((tx) => catOf(tx) !== categoryId);
+		const where = [...now]
+			.sort((a, b) => b[1] - a[1])
+			.slice(0, 3)
+			.map(([id, n]) => `${getCategory(id).label} ${n}`)
+			.join(', ');
+		return {
+			id: 'recategorise',
+			group: 'Recherche',
+			label: `« ${text} » → ${target}`,
+			hint: ops.length ? `${plural(ops.length, 'opération')} · aujourd’hui : ${where}` : 'aucune opération',
+			keepOpen: ops.length === 0,
+			run: () => {
+				if (!ops.length) return;
+				const keywords = [...new Set(ops.map(extractKeyword))].filter((k) => k && !isGenericKeyword(k)).slice(0, 10);
+				patchOverrides(Object.fromEntries(moving.map((tx) => [txKey(tx), categoryId])));
+				for (const k of keywords) addRule(k, categoryId);
+				rememberSearch(text);
+				showSuccess(`${plural(moving.length, 'opération')} → ${target}${keywords.length ? ` · ${plural(keywords.length, 'règle')} pour les prochaines` : ''} (Ctrl+Z pour annuler)`);
+			}
+		};
+	}
+
+	function viewItems(fq: string): PaletteItem[] {
+		return sidebarState.views
+			.filter((v) => !fq || fold(v.name).includes(fq))
+			.map((v) => ({
+				id: `view-${v.id}`,
+				group: 'Vues' as const,
+				label: v.name,
+				hint: viewPeriodLabel(v),
+				run: () => {
+					uiState.txFilter = viewTxFilter(v);
+					navigate('/transactions');
+				}
+			}));
+	}
+
+	/** Words of the labels with how often each is met: what a typo may be fixed towards, and what stays as typed. */
+	const labelWords = $derived.by(() => {
+		const counts = new Map<string, number>();
+		for (const tx of getTransactions()) for (const w of new Set(wordsOf(transactionSearchText(tx)))) counts.set(w, (counts.get(w) ?? 0) + 1);
+		return counts;
+	});
+	/** Words the AI taught, unless a label holds them (a merchant word stays a text search). */
+	const taughtWords = $derived(Object.fromEntries(Object.entries(searchMemory.words).filter(([w]) => !labelWords.has(w))) as Record<string, CategoryId>);
+	const lexicon = $derived(buildLexicon([...SEARCH_WORDS, ...Object.keys(taughtWords)], labelWords));
+
+	const categoryLabel = (id: CategoryId) => getCategory(id).label;
+
+	/**
+	 * What the query says once read: a sentence the AI already rewrote is taken as it was, otherwise
+	 * typos are fixed (kept fixes first); then a recategorisation, a comparison or a search.
+	 */
+	const reading = $derived.by(() => {
+		const raw = query.trim();
+		const today = todayIso();
+		const remembered = searchMemory.rewrites[sentenceKey(raw)];
+		const { text, fixes } = remembered ? { text: remembered, fixes: [] as Fix[] } : correctQuery(raw, lexicon, searchMemory.fixes);
+		const recat = parseRecategorise(text);
+		const comparison = recat ? null : parseComparison(text, today, categoryLabel, taughtWords);
+		const structured = comparison || recat ? null : parseSearch(text, today, categoryLabel, taughtWords);
+		return { raw, text, fixes, remembered: !!remembered, recat, comparison, structured };
+	});
+
+	/**
+	 * Lost: two words or more, and words left that no label holds (« combien en bouffe hier »: the
+	 * period is read, « combien en bouffe » is not); the AI may help.
+	 */
+	const lost = $derived.by(() => {
+		const r = reading;
+		if (!uiState.paletteOpen || r.recat || r.comparison || r.raw.split(/\s+/).length < 2 || !relayConfig()) return false;
+		const f = fold(r.structured ? r.structured.text : r.text).trim();
+		return !!f && !getTransactions().some((tx) => transactionSearchText(tx).includes(f));
+	});
+
+	let ai = $state<{ key: string; status: 'asking' | 'done' | 'failed'; requete?: string; mots?: Record<string, CategoryId> } | null>(null);
+
+	/** Bumped by « réessayer »: asks the AI again for the same sentence. */
+	let aiAttempt = $state(0);
+
+	/**
+	 * One AI request at a time, after a 600 ms pause: a new sentence, a closed palette or a retry
+	 * aborts the one running, which frees the relay at once.
+	 */
+	$effect(() => {
+		aiAttempt;
+		if (!lost) return;
+		const raw = reading.raw;
+		const key = sentenceKey(raw);
+		if (untrack(() => ai?.key) === key) return;
+		const controller = new AbortController();
+		const timer = setTimeout(async () => {
+			ai = { key, status: 'asking' };
+			const merchants = [...spending.merchants].sort((a, b) => b.count - a.count).slice(0, 60).map((m) => m.name);
+			const answer = await askSearchAi(raw, todayIso(), merchants, controller.signal);
+			if (controller.signal.aborted) {
+				if (ai?.key === key && ai.status === 'asking') ai = null;
+				return;
+			}
+			if (ai?.key !== key) return;
+			const words = { ...taughtWords, ...(answer?.mots ?? {}) };
+			const usable = answer && answer.requete && (parseComparison(answer.requete, todayIso(), categoryLabel, words) || parseSearch(answer.requete, todayIso(), categoryLabel, words));
+			ai = usable && fold(answer.requete) !== fold(reading.text) ? { key, status: 'done', requete: answer.requete, mots: answer.mots } : { key, status: 'failed' };
+		}, 600);
+		return () => {
+			clearTimeout(timer);
+			controller.abort();
+		};
+	});
+
+	/** The AI's row: reading, its rewrite (Enter keeps it for good), or a retry. */
+	function aiItems(): PaletteItem[] {
+		if (!lost || ai?.key !== sentenceKey(reading.raw)) return [];
+		const raw = reading.raw;
+		if (ai.status === 'asking') return [{ id: 'ai-reading', group: 'Recherche', label: `L’IA lit « ${raw} »…`, hint: 'quelques secondes', keepOpen: true, run: () => {} }];
+		if (ai.status === 'failed') return [{ id: 'ai-failed', group: 'Recherche', label: 'L’IA n’a pas trouvé de recherche dans cette phrase', hint: 'réessayer', keepOpen: true, run: () => {
+						ai = null;
+						aiAttempt++;
+					} }];
+		const { requete, mots } = ai;
+		return [
+			{
+				id: 'ai-rewrite',
+				group: 'Recherche',
+				label: `IA : ${requete}`,
+				hint: 'Entrée : utiliser et retenir',
+				keepOpen: true,
+				run: () => learnRewrite(raw, requete!, mots ?? {})
+			}
+		];
+	}
+
+	/**
+	 * Results grouped and scored for the query: the instant answer of a search in everyday words,
+	 * then Pages and Actions by fuzzy match on the label, categories and merchants whose name holds
+	 * the query, and single operations by fuzzy match on label + note (top 8).
 	 */
 	const results = $derived.by((): PaletteItem[] => {
 		const q = query.trim().toLowerCase();
 		const items = staticItems().filter((i) => !i.module || isModuleActive(i.module));
-		if (!q) return items;
-		const structured = parseQuery(query);
-		const structuredItems: PaletteItem[] = structured
-			? [
-					{
-						id: 'tx-filter',
-						group: 'Transactions',
-						label: `Ouvrir Transactions : ${structured.label}`,
-						hint: 'Filtre par texte, montant et période',
-						run: () => {
-							uiState.txFilter = { from: structured.from, to: structured.to, minAmount: structured.min, maxAmount: structured.max, search: structured.text };
-							navigate('/transactions');
-						}
-					}
-				]
-			: [];
+		if (!q) {
+			const recents = recentState.searches.map(
+				(r): PaletteItem => ({
+					id: `recent-${r}`,
+					group: 'Récents',
+					label: r,
+					hint: 'rechercher à nouveau',
+					keepOpen: true,
+					run: () => (query = r),
+					onRemove: () => forgetSearch(r)
+				})
+			);
+			return [...recents, ...viewItems(''), ...items];
+		}
+		const { raw, text: understood, fixes, remembered, recat, comparison, structured } = reading;
+		const fq = fold(understood);
+		const typed = understood.toLowerCase();
+		const keep = () => learnFixes(fixes);
+		const structuredItems: PaletteItem[] = [...aiItems()];
+		const understoodItems: PaletteItem[] = [];
+		if (fixes.length || remembered)
+			understoodItems.push({
+				id: 'understood',
+				group: 'Recherche',
+				label: `≈ ${understood}`,
+				hint: remembered ? 'compris grâce à l’IA, retenu' : fixes.map((f) => `${f.from} → ${f.to}`).join(', '),
+				keepOpen: true,
+				run: () => {
+					keep();
+					query = understood;
+				}
+			});
+		if (recat) {
+			const item = recategoriseItem(recat.text, recat.categoryId);
+			structuredItems.push({
+				...item,
+				run: () => {
+					keep();
+					item.run();
+				}
+			});
+		}
+		if (comparison) {
+			const byLeft = new Map<string, MerchantShare>();
+			const byRight = new Map<string, MerchantShare>();
+			const a = answer(comparison.left, byLeft);
+			const b = answer(comparison.right, byRight);
+			const [x, y] = [Math.abs(a.total), Math.abs(b.total)];
+			const change = y > 0 ? Math.round(((x - y) / y) * 100) : null;
+			const open = (s: SearchQuery) => () => {
+				keep();
+				rememberSearch(raw);
+				uiState.txFilter = { from: s.from, to: s.to, minAmount: s.min, maxAmount: s.max, search: s.text, categoryId: s.categoryId, type: s.type };
+				navigate('/transactions');
+			};
+			structuredItems.push(
+				{
+					id: 'compare',
+					group: 'Recherche',
+					label: `${comparison.left.chips.join(' · ')}  vs  ${comparison.rightChips.join(' · ')}`,
+					hint: `${change === null ? '' : `${change > 0 ? '+' : change < 0 ? '−' : ''}${Math.abs(change)} % · `}${sensitiveEUR(x)} contre ${sensitiveEUR(y)}`,
+					bars: [x, y],
+					run: open(comparison.left)
+				},
+				{
+					id: 'compare-right',
+					group: 'Recherche',
+					label: `Ouvrir ${comparison.rightChips.join(' · ')}`,
+					hint: `${plural(b.count, 'opération')} · ${signed(b.total)}`,
+					run: open(comparison.right)
+				},
+				...whyItems(comparison.left, comparison.right, byLeft, byRight, a.total + b.total <= 0, open)
+			);
+		}
+		if (structured) {
+			const r = answer(structured);
+			structuredItems.push({
+				id: 'tx-filter',
+				group: 'Recherche',
+				label: structured.chips.join(' · '),
+				hint: r.count ? `${plural(r.count, 'opération')} · ${signed(r.total)}` : 'aucune opération',
+				run: () => {
+					keep();
+					rememberSearch(raw);
+					uiState.txFilter = { from: structured.from, to: structured.to, minAmount: structured.min, maxAmount: structured.max, search: structured.text, categoryId: structured.categoryId, type: structured.type };
+					navigate('/transactions');
+				}
+			});
+		}
 
 		const withScore = items
-			.map((item) => ({ item, m: fuzzy(item.label, q) }))
+			.map((item) => ({ item, m: fuzzy(item.label, typed) }))
 			.filter((x): x is { item: PaletteItem; m: { score: number; matches: number[] } } => x.m !== null)
 			.sort((a, b) => a.m.score - b.m.score)
 			.map(({ item, m }) => ({ ...item, matches: m.matches }));
 
-		const q2 = query.trim();
-		const txItems = getTransactions()
-			.map((tx) => {
-				const label = cleanLabel(tx.remittance_information);
-				const m = fuzzy(`${label} ${tx.note ?? ''}`, q);
-				return m ? { tx, label, m } : null;
-			})
-			.filter((x): x is NonNullable<typeof x> => x !== null)
-			.sort((a, b) => a.m.score - b.m.score)
-			.slice(0, 8)
-			.map(({ tx, label, m }): PaletteItem => {
-				const amount = signedAmount(tx);
-				return {
-					id: `tx-${label}-${tx.booking_date}-${tx.transaction_amount.amount}`,
-					group: 'Transactions',
-					label,
-					matches: m.matches.filter((i) => i < label.length),
-					hint: `${tx.booking_date ? formatDate(tx.booking_date) : 'En cours'} · ${amount >= 0 ? '+' : '−'}${formatEUR(Math.abs(amount))}`,
-					run: () => {
-						uiState.txSearch = q2;
-						navigate('/transactions');
-					}
-				};
-			});
+		const catItems: PaletteItem[] =
+			fq.length < 2
+				? []
+				: CATEGORIES.filter((c) => fold(c.label).includes(fq)).map((c): PaletteItem => {
+						const at = fold(c.label).indexOf(fq);
+						const row = spending.byCat.get(c.id) ?? [];
+						const month = spending.months.at(-1)!;
+						return {
+							id: `cat-${c.id}`,
+							group: 'Catégories',
+							label: c.label,
+							matches: Array.from({ length: fq.length }, (_, i) => at + i),
+							hint: `${sensitiveEUR(Math.max(0, row.at(-1) ?? 0))} ce mois`,
+							spark: row.map((v) => Math.max(0, v)),
+							run: () => {
+								uiState.txFilter = { categoryId: c.id, from: `${month}-01`, to: new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).toISOString().slice(0, 10) };
+								navigate('/transactions');
+							}
+						};
+					});
 
-		return [...structuredItems, ...withScore, ...txItems];
+		const merchantItems: PaletteItem[] =
+			fq.length < 2
+				? []
+				: spending.merchants
+						.filter((m) => fold(m.name).includes(fq))
+						.sort((a, b) => b.count - a.count)
+						.slice(0, 4)
+						.map((m): PaletteItem => {
+							const at = fold(m.name).indexOf(fq);
+							return {
+								id: `merchant-${m.name}`,
+								group: 'Marchands',
+								label: m.name,
+								matches: Array.from({ length: fq.length }, (_, i) => at + i),
+								hint: `${plural(m.count, 'opération')} · ${signed(m.total)} sur 6 mois`,
+								spark: m.months,
+								run: () => {
+									rememberSearch(m.name);
+									uiState.txFilter = { search: merchantSearchQuery(m.sample) };
+									navigate('/transactions');
+								}
+							};
+						});
+
+		const txItems = getTransactions()
+					.map((tx) => {
+						const label = cleanLabel(tx.remittance_information);
+						const m = fuzzy(`${label} ${tx.note ?? ''}`, typed);
+						return m ? { tx, label, m } : null;
+					})
+					.filter((x): x is NonNullable<typeof x> => x !== null)
+					.sort((a, b) => a.m.score - b.m.score)
+					.slice(0, 8)
+					.map(({ tx, label, m }): PaletteItem => {
+						const amount = signedAmount(tx);
+						return {
+							id: `tx-${txKey(tx)}`,
+							group: 'Transactions',
+							label,
+							matches: m.matches.filter((i) => i < label.length),
+							hint: `${tx.booking_date ? formatDate(tx.booking_date) : 'En cours'} · ${signed(amount)}`,
+							run: () => {
+								rememberSearch(raw);
+								uiState.txFilter = { openKey: txKey(tx) };
+								navigate('/transactions');
+							}
+						};
+					});
+
+		return [...structuredItems, ...understoodItems, ...viewItems(fq), ...withScore, ...catItems, ...merchantItems, ...txItems];
 	});
 
 	/** Grouped for display (fixed group order). */
 	const grouped = $derived.by((): { group: Group; items: { item: PaletteItem; flatIndex: number }[] }[] => {
-		const order: Group[] = ['Pages', 'Actions', 'Apparence', 'Transactions'];
+		const order: Group[] = ['Recherche', 'Récents', 'Vues', 'Pages', 'Catégories', 'Marchands', 'Actions', 'Apparence', 'Transactions'];
 		const out: { group: Group; items: { item: PaletteItem; flatIndex: number }[] }[] = [];
 		results.forEach((item, flatIndex) => {
 			let g = out.find((x) => x.group === item.group);
@@ -475,8 +886,9 @@
 	}
 
 	function runItem(item: PaletteItem) {
-		close();
+		if (!item.keepOpen) close();
 		item.run();
+		if (item.keepOpen) inputEl?.focus();
 	}
 
 	function onKeydown(e: KeyboardEvent) {
@@ -536,7 +948,7 @@
 					bind:this={inputEl}
 					bind:value={query}
 					type="text"
-					placeholder="Pages, actions, transactions…"
+					placeholder="Pages, marchands, catégories, ou « lidl > 30 septembre »…"
 					class="h-12 w-full bg-transparent text-sm outline-none placeholder:text-[var(--text-secondary)]"
 					aria-label="Rechercher une commande"
 				/>
@@ -565,8 +977,31 @@
 									{#if part.hit}<span class="font-semibold" style="color: var(--accent);">{part.text}</span>{:else}{part.text}{/if}
 								{/each}
 							</span>
+							{#if item.spark && item.spark.some((v) => v > 0)}
+								<Sparkline values={item.spark} width={48} height={16} />
+							{/if}
+							{#if item.bars}
+								{@const top = Math.max(...item.bars) || 1}
+								<span class="vs-bars" aria-hidden="true">
+									<span style="width: {(item.bars[0] / top) * 100}%; background-color: var(--accent);"></span>
+									<span style="width: {(item.bars[1] / top) * 100}%; background-color: var(--text-secondary); opacity: 0.45;"></span>
+								</span>
+							{/if}
 							{#if item.hint}
-								<span class="meta-xs shrink-0">{item.hint}</span>
+								<span class="meta-xs shrink-0 tabular">{item.hint}</span>
+							{/if}
+							{#if item.onRemove}
+								<span
+									role="button"
+									tabindex="-1"
+									class="meta-xs shrink-0 rounded px-1 hover:bg-[var(--surface-hover)]"
+									title="Oublier cette recherche"
+									onclick={(e) => {
+										e.stopPropagation();
+										item.onRemove?.();
+									}}
+									onkeydown={() => {}}>✕</span
+								>
 							{/if}
 						</button>
 					{/each}
@@ -586,6 +1021,18 @@
 {/if}
 
 <style>
+	.vs-bars {
+		display: flex;
+		width: 48px;
+		flex-shrink: 0;
+		flex-direction: column;
+		gap: 2px;
+	}
+	.vs-bars span {
+		height: 4px;
+		min-width: 2px;
+		border-radius: 2px;
+	}
 	/* Animated open/close: backdrop fade + panel scale (150 ms) */
 	.palette-backdrop {
 		background-color: color-mix(in srgb, var(--bg) 60%, transparent);

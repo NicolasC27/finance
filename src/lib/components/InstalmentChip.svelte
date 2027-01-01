@@ -8,5 +8,5 @@
 </script>
 
 {#if tx.instalment}
-	<span class="chip chip-muted {cls}" title="Paiement en {tx.instalment.of} fois : échéance {tx.instalment.n} sur {tx.instalment.of}{planned ? ', comptée à sa date ou quand la banque la prélève' : ''}">{tx.instalment.n}/{tx.instalment.of}{planned ? ' · à venir' : ''}</span>
+	<span class="chip chip-muted {cls}" title="Paiement en {tx.instalment.of} fois : échéance {tx.instalment.n} sur {tx.instalment.of}{planned ? ' — Comptée à sa date ou quand la banque la prélève' : ''}">{tx.instalment.n}/{tx.instalment.of}{planned ? ' · à venir' : ''}</span>
 {/if}

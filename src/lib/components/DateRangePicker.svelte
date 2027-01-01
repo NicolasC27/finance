@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import { formatMonth } from '$lib/format';
 	import { floating } from '$lib/actions/floating';
 	import RangeCalendar from './RangeCalendar.svelte';
@@ -17,8 +18,10 @@
 		from = $bindable(''),
 		to = $bindable(''),
 		/** Months present in the data (YYYY-MM), for the shortcuts. */
-		months = []
-	}: { from?: string; to?: string; months?: string[] } = $props();
+		months = [],
+		/** Extra line under the calendar (the page's own setting about its period). */
+		footer
+	}: { from?: string; to?: string; months?: string[]; footer?: Snippet } = $props();
 
 	let open = $state(false);
 	let trigger = $state<HTMLButtonElement | null>(null);
@@ -247,6 +250,7 @@
 					</button>
 					<button type="button" class="btn btn-secondary btn-sm" onclick={() => apply('', '')}>Effacer</button>
 				</div>
+				{#if footer}<div class="mt-2 border-t pt-2" style="border-color: var(--border-subtle);">{@render footer()}</div>{/if}
 			</div>
 		</div>
 	{/if}

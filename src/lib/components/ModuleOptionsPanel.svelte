@@ -1,10 +1,14 @@
 <script lang="ts">
+	import AccountCards from './AccountCards.svelte';
+	import { focusSection } from '$lib/focusSection';
+	import { krakenState } from '$lib/wealth.svelte';
 	import { untrack } from 'svelte';
 	import SidePanel from './SidePanel.svelte';
 	import Switch from './Switch.svelte';
-	import { uiState, showToast, showSuccess } from '$lib/ui.svelte';
+	import PortageConnectors from './PortageConnectors.svelte';
+	import { uiState, showToast, showSuccess, OWN_SETTINGS_PAGES, pageSettingsAsked } from '$lib/ui.svelte';
 	import { navigate, route } from '$lib/router.svelte';
-	import { moduleMeta, type ModuleId } from '$lib/modules';
+	import { moduleMeta, moduleOfRoute, type ModuleId } from '$lib/modules';
 	import { modulesState, setCarOptions, setModuleActive } from '$lib/modules.svelte';
 	import { aiState, saveConfig } from '$lib/ai.svelte';
 	import { moduleActions } from '$lib/sidePanel.svelte';
@@ -13,7 +17,8 @@
 	 * « Options · <module> » (right drawer, opened by the gear of a module page): the settings that
 	 * belong to the module, and « Désactiver ce module » (data kept, undo toast). Voiture: loss of
 	 * value in the cost and value confirmation (both off by default), theoretical depreciation,
-	 * revalidation reminder. Crypto: Kraken API keys. Analyse IA: relay address and token. The other modules only offer the switch-off.
+	 * revalidation reminder. Crypto: Kraken API keys. Analyse IA: relay address and token. Portage: the accounts
+	 * of the module as cards (PortageConnectors, #309). The other modules only offer the switch-off.
 	 */
 
 	const id = $derived(uiState.moduleOptions);
@@ -52,6 +57,12 @@
 		untrack(() => {
 			if (uiState.moduleOptions) close();
 		});
+	});
+
+	/** Réglages asked for this page's module options (after navigating to it): open them. */
+	$effect(() => {
+		const module = moduleOfRoute(route.path);
+		if (module && !OWN_SETTINGS_PAGES.has(route.path) && pageSettingsAsked(route.path)) untrack(() => (uiState.moduleOptions = module));
 	});
 
 	function disable(module: ModuleId) {
@@ -166,25 +177,17 @@
 					</span>
 				</label>
 			</section>
+		{:else if meta.id === 'portage'}
+			<PortageConnectors />
 		{:else if meta.id === 'crypto'}
-			<section class="mt-4 flex items-center justify-between gap-3" aria-label="Connexion Kraken">
-				<div class="min-w-0">
-					<p>Clés API Kraken</p>
-					<p class="meta-xs mt-0.5">Lecture seule, rangées dans le trousseau du système.</p>
-				</div>
-				<button
-					type="button"
-					class="btn btn-secondary btn-sm shrink-0"
-					onclick={() => {
-						close();
-						uiState.krakenModalOpen = true;
-					}}
-				>
-					Configurer…
-				</button>
-			</section>
+			<div class="mt-4">
+				<AccountCards items={[{ id: 'kraken', name: 'Kraken', brings: 'Soldes, staking, historique (clés en lecture seule, dans le trousseau)', connected: krakenState.hasKeys, status: 'clés rangées', onOpen: () => { close(); uiState.krakenModalOpen = true; } }]} />
+			</div>
 		{:else if meta.id === 'ia'}
-			<form class="mt-4 space-y-3" onsubmit={saveRelay} aria-label="Relais IA">
+			<div class="mt-4">
+				<AccountCards title="Connexion" items={[{ id: 'ia', name: 'Claude', brings: 'Relais local « npm run ia » (ton abonnement)', connected: !!aiState.url && !!aiState.token, status: aiState.url.replace(/^https?:\/\//, ''), onOpen: () => focusSection('acct-ia') }]} />
+			</div>
+			<form class="mt-4 space-y-3" id="acct-ia" onsubmit={saveRelay} aria-label="Relais IA">
 				<label class="block">
 					<span class="meta-xs">Adresse du relais</span>
 					<input type="url" class="input-surface mt-1 block w-full" bind:value={relayUrl} placeholder="http://127.0.0.1:8791" />

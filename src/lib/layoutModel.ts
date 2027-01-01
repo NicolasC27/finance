@@ -1,4 +1,4 @@
-import { dwindleInsert, hasLeaf, leafIds, removeLeaf, replaceLeaf, sanitizeTree, type TileNode } from './tiles';
+import { dwindleInsert, hasLeaf, leafIds, MIN_TILE, removeLeaf, replaceLeaf, sanitizeTree, type TileNode } from './tiles';
 
 /**
  * Block layout rules, pure and testable: optional elements, the former order and widths (read once to
@@ -93,8 +93,8 @@ export interface PersistedLayout {
 	hint: boolean;
 }
 
-/** Canvas heights accepted from storage. */
-export const CANVAS_HEIGHT = { min: 200, max: 20000 } as const;
+/** Canvas heights accepted from storage: down to one row of minimum tiles (the home figures row is one). */
+export const CANVAS_HEIGHT = { min: MIN_TILE.h, max: 20000 } as const;
 
 /** Bucket of a tile width in px, for block contents that adapt their inner grid (cards per row). */
 export function sizeOfWidth(px: number): BlockSize {
@@ -301,9 +301,13 @@ export function migrateKpis(layout: PersistedLayout): PersistedLayout {
 }
 
 /** The three canvases of the home page: the figures row keeps the historical 'dashboard' namespace. */
-export const DASHBOARD_KPI_BLOCKS = ['kpi-solde', 'kpi-entrees', 'kpi-sorties', 'kpi-budget'] as const;
+export const DASHBOARD_KPI_BLOCKS = ['figures'] as const;
 export const DASHBOARD_MAIN_BLOCKS = ['ribbon', 'recent', 'upcoming'] as const;
-export const DASHBOARD_DETAIL_BLOCKS = ['balance', 'donut', 'savings', 'insights', 'refunds', 'precaution', 'comptes', 'notes'] as const;
+export const DASHBOARD_DETAIL_BLOCKS = ['balance', 'donut', 'savings', 'insights', 'refunds', 'precaution', 'notes'] as const;
+/** The four figure tiles that the single « figures » block replaced (UI review of 2026-11-01). */
+const RETIRED_FIGURES: readonly string[] = ['kpi-solde', 'kpi-entrees', 'kpi-sorties', 'kpi-budget'];
+/** Detail blocks dropped from the home page (« Comptes »: Patrimoine has it). */
+const RETIRED_DETAIL_BLOCKS: readonly string[] = ['comptes'];
 export const DASHBOARD_CANVASES: readonly string[] = ['dashboard', 'dashboard-main', 'dashboard-detail'];
 
 /** Canvases a page-level action (reset) covers: the three of the home page together, else the page itself. */
@@ -313,7 +317,7 @@ export function canvasesOf(page: string): readonly string[] {
 
 const SPLIT_TARGETS: ReadonlyMap<string, string> = new Map([
 	...DASHBOARD_MAIN_BLOCKS.map((id) => [id, 'dashboard-main'] as const),
-	...DASHBOARD_DETAIL_BLOCKS.map((id) => [id, 'dashboard-detail'] as const)
+	...[...DASHBOARD_DETAIL_BLOCKS, ...RETIRED_DETAIL_BLOCKS].map((id) => [id, 'dashboard-detail'] as const)
 ]);
 
 /**
@@ -363,6 +367,58 @@ export function migrateDashboardSplit(layout: PersistedLayout): PersistedLayout 
 			const target = SPLIT_TARGETS.get(id)!;
 			order[target] = [...(order[target] ?? []), id];
 		}
+	}
+	return { ...layout, blocks, tiles, order };
+}
+
+/**
+ * One-time migration of the home page after the UI review of 2026-11-01:
+ * - the four figure tiles become the single « figures » block, stored only when all four were;
+ * - « Comptes » leaves the detail canvas (tree, stored list, order and choices).
+ * Canvases that lose a leaf are measured again. A layout without the old blocks comes back as is
+ * (same object), so it runs only once.
+ */
+export function migrateHomeFigures(layout: PersistedLayout): PersistedLayout {
+	const figuresPage = 'dashboard';
+	const detailPage = 'dashboard-detail';
+	const retired = (page: string, ids: readonly string[]) => {
+		const t = layout.tiles[page];
+		return ids.filter((id) => !!layout.blocks[blockKey(page, id)] || hasLeaf(t?.tree, id) || (t?.stored ?? []).includes(id) || (layout.order[page] ?? []).includes(id));
+	};
+	const oldFigures = retired(figuresPage, RETIRED_FIGURES);
+	const oldDetail = retired(detailPage, RETIRED_DETAIL_BLOCKS);
+	if (!oldFigures.length && !oldDetail.length) return layout;
+
+	const blocks = { ...layout.blocks };
+	for (const id of oldFigures) delete blocks[blockKey(figuresPage, id)];
+	for (const id of oldDetail) delete blocks[blockKey(detailPage, id)];
+
+	const tiles = { ...layout.tiles };
+	const order = { ...layout.order };
+	if (oldFigures.length) {
+		const stored = tiles[figuresPage]?.stored ?? [];
+		const allStored = RETIRED_FIGURES.every((id) => stored.includes(id));
+		const kept = stored.filter((id) => !RETIRED_FIGURES.includes(id));
+		const next: PageTiles = { stored: allStored ? [...kept, 'figures'] : kept };
+		if (next.stored!.length) tiles[figuresPage] = next;
+		else delete tiles[figuresPage];
+		const rest = (order[figuresPage] ?? []).filter((id) => !RETIRED_FIGURES.includes(id));
+		if (rest.length) order[figuresPage] = rest;
+		else delete order[figuresPage];
+	}
+	if (oldDetail.length) {
+		const t = tiles[detailPage];
+		if (t) {
+			const next: PageTiles = { ...t, stored: (t.stored ?? []).filter((id) => !oldDetail.includes(id)) };
+			if (oldDetail.some((id) => hasLeaf(t.tree, id))) {
+				const tree = oldDetail.reduce<TileNode | null>((acc, id) => removeLeaf(acc, id), t.tree ?? null);
+				if (tree) next.tree = tree;
+				else delete next.tree;
+				delete next.height;
+			}
+			tiles[detailPage] = next;
+		}
+		if (order[detailPage]) order[detailPage] = order[detailPage]!.filter((id) => !oldDetail.includes(id));
 	}
 	return { ...layout, blocks, tiles, order };
 }

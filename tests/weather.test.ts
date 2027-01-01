@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanQuery, describeSky, formatDegrees, formatMillimetres, isPlace, observationHour, parseForecast, parsePlaces, placeLabel } from '../src/lib/weather';
+import { cleanQuery, describeSky, formatDegrees, formatMillimetres, isPlace, observationHour, parseForecast, parsePlaces, placeLabel, firstMissingDay } from '../src/lib/weather';
 import { cleanCoordinates } from '../server/weather';
 import { describeFailure, serverError } from '../src/lib/localApi';
 
@@ -76,4 +76,11 @@ test('localApi: every error shape of the local server reads as one French messag
 	assert.equal(describeFailure(new SyntaxError('Unexpected token <')), 'réponse illisible du serveur local');
 	assert.equal(describeFailure(new DOMException('aborted', 'TimeoutError')), 'le serveur ne répond pas');
 	assert.equal(describeFailure(new Error('Open-Meteo : HTTP 429')), 'Open-Meteo : HTTP 429');
+});
+
+test('firstMissingDay: the first hole of a range, null when it is whole', () => {
+	const days = { '2026-08-02': 20, '2026-08-03': 21, '2026-09-11': 15, '2026-09-12': 16 };
+	assert.equal(firstMissingDay(days, '2026-08-02', '2026-09-12'), '2026-08-04');
+	assert.equal(firstMissingDay(days, '2026-09-11', '2026-09-12'), null);
+	assert.equal(firstMissingDay({}, '2026-01-01', '2026-01-01'), '2026-01-01');
 });

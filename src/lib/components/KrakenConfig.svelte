@@ -197,7 +197,7 @@
 				{#if testResult}
 					<p
 						class="toast-in rounded-lg border px-3 py-2 text-[13px]"
-						style="border-color: {testResult.ok ? 'var(--accent)' : 'var(--accent-2)'}; color: {testResult.ok
+						style="border-color: {testResult.ok ? 'var(--gain)' : 'var(--accent-2)'}; color: {testResult.ok
 							? 'var(--accent)'
 							: 'var(--accent-2)'};"
 						role="status"

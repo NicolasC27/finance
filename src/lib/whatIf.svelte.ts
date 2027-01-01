@@ -13,6 +13,7 @@ import { budgetState } from './budget.svelte';
 import { subcategorize } from './subcategories';
 import { signedAmount } from './data';
 import { monthsBefore } from './priceItems.svelte';
+import { todayIso } from './rangeCalendar';
 
 /**
  * What-if simulator, app side: the baseline read from the real data (never written), and the
@@ -93,7 +94,7 @@ export interface StudyDefaults {
 const monthIndex = (ym: string) => Number(ym.slice(0, 4)) * 12 + Number(ym.slice(5, 7)) - 1;
 
 const studyDefaults = $derived.by((): StudyDefaults => {
-	const now = new Date().toISOString().slice(0, 7);
+	const now = todayIso().slice(0, 7);
 	const slips = [...portageState.data.paies].filter((p) => p.mois < now || p.mois === now).sort((a, b) => a.mois.localeCompare(b.mois));
 	const allNet = slips.filter((p) => typeof p.netAvantImpot === 'number' && p.netAvantImpot > 0);
 	const partialFirst = allNet.length >= 2 && allNet[0]!.netAvantImpot! < 0.8 * allNet[1]!.netAvantImpot!;

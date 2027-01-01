@@ -1,3 +1,4 @@
+import { undoable } from './undo.svelte';
 import type { Transaction } from './types';
 import { categorize, isWealthMovement, txKey } from './categories';
 import { subcategorize } from './subcategories';
@@ -28,6 +29,8 @@ function loadKept(): string[] {
 }
 
 export const sortQueueState = $state({ kept: loadKept() });
+
+undoable(KEPT_KEY, () => (sortQueueState.kept = loadKept()));
 
 const keptSet = $derived(new Set(sortQueueState.kept));
 
